@@ -38,6 +38,10 @@ public:
     void setSeenByCapture(bool seen);
     // a test colour over the area, to find out whether the capture sees this window
     void probe(bool on);
+    // "covered": back on top only when another window is over it (default) · "always": every second (the old way) · "off"
+    void setTopmostMode(const QString &mode);
+    // at most this many redraws a second while words stream in (0: every word)
+    void setMaxRedraws(int perSecond);
     void setEnabledByUser(bool on); // the hotkey: shown or not
     bool enabledByUser() const { return m_userOn; }
 
@@ -60,5 +64,9 @@ private:
     int m_minH = 0; // grows while a line is up, so the box doesn't jump as words come
     QString m_th, m_en, m_sp;
     bool m_final = true, m_userOn = true, m_has = false;
-    QTimer m_topmost;
+    QTimer m_topmost, m_redraw;
+    QString m_topMode = QStringLiteral("covered");
+    int m_redrawGap = 50;
+    qint64 m_lastDraw = 0;
+    bool coveredByAnother() const;
 };

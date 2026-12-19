@@ -24,6 +24,7 @@ public:
     bool open(const QByteArray &cameraId, bool withSound, QString *why);
     void closeDevice();
     void setAreas(const Areas &a);
+    void setMaxFps(int fps) { m_gapMs = fps > 0 ? 1000 / fps : 0; }
     void setOutput(const QRect &frameRect); // place "custom": where the translation goes
     void setLook(const SubtitleLook &look, const QString &place);
     void startPicking(int firstStep = 0); // drag the areas on the picture
@@ -64,6 +65,7 @@ private:
     QImage m_last;
     QSize m_frameSize;
     qint64 m_lastGrab = 0;
+    int m_gapMs = 33; // the newest picture at most this often (settings: pictures a second)
     // picking
     int m_pickStep = -1; // -1 not picking, 0 text, 1 speaker, 2 where the translation goes
     QRect m_pickD, m_pickS, m_pickO; // frame pixels
@@ -79,6 +81,7 @@ class DeviceSource : public FrameSource {
 public:
     DeviceSource(DeviceWindow *w, QByteArray id, bool sound, QObject *parent);
     void setAreas(const Areas &a) override;
+    void setOptions(const CaptureOptions &o) override;
     bool start(QString *why) override;
     void stop() override;
     QString name() const override { return QStringLiteral("capture card"); }

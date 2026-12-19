@@ -1,5 +1,7 @@
 #include "overlay.h"
 
+#include <QDateTime>
+
 #include <QFontMetrics>
 #include <QGuiApplication>
 #include <QPainter>
@@ -9,6 +11,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <dwmapi.h>
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
 #endif
@@ -147,15 +150,48 @@ Overlay::Overlay(QWidget *parent) : QWidget(parent)
     setAttribute(Qt::WA_ShowWithoutActivating);
     setAttribute(Qt::WA_TransparentForMouseEvents);
     setWindowTitle(QStringLiteral("Hermes overlay"));
-    // games put themselves on top now and then: back on top every second
+    // games put themselves on top now and then: back on top — by default only when something is really over it,
+    // since every move in the window order makes Windows put the screen together again (a hitch in games and video)
     m_topmost.setInterval(1000);
     connect(&m_topmost, &QTimer::timeout, this, [this] {
 #ifdef _WIN32
-        if (isVisible())
+        if (!isVisible() || m_topMode == QStringLiteral("off"))
+            return;
+        if (m_topMode == QStringLiteral("always") || coveredByAnother())
             SetWindowPos(HWND(winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
 #endif
     });
+    m_redraw.setSingleShot(true);
+    connect(&m_redraw, &QTimer::timeout, this, [this] {
+        m_lastDraw = QDateTime::currentMSecsSinceEpoch();
+        update();
+    });
 }
+
+bool Overlay::coveredByAnother() const
+{
+#ifdef _WIN32
+    HWND me = HWND(const_cast<Overlay *>(this)->winId());
+    RECT mine{};
+    GetWindowRect(me, &mine);
+    for (HWND h = GetWindow(me, GW_HWNDPREV); h; h = GetWindow(h, GW_HWNDPREV)) { // the windows above this one
+        if (!IsWindowVisible(h) || IsIconic(h))
+            continue;
+        BOOL cloaked = FALSE;
+        DwmGetWindowAttribute(h, DWMWA_CLOAKED, &cloaked, sizeof cloaked);
+        if (cloaked)
+            continue;
+        RECT r{}, both{};
+        if (GetWindowRect(h, &r) && IntersectRect(&both, &r, &mine))
+            return true;
+    }
+#endif
+    return false;
+}
+
+void Overlay::setTopmostMode(const QString &mode) { m_topMode = mode.isEmpty() ? QStringLiteral("covered") : mode; }
+
+void Overlay::setMaxRedraws(int perSecond) { m_redrawGap = perSecond > 0 ? 1000 / perSecond : 0; }
 
 void Overlay::makeNative()
 {
@@ -289,13 +325,22 @@ void Overlay::showText(const QString &th, const QString &en, const QString &sp, 
     place();
     if (m_userOn && !isVisible())
         show();
-    update();
+    // words streaming in: redraws no more often than set (each one sends the whole box to Windows); the last one at once
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (final || m_redrawGap <= 0 || now - m_lastDraw >= m_redrawGap) {
+        m_redraw.stop();
+        m_lastDraw = now;
+        update();
+    } else if (!m_redraw.isActive()) {
+        m_redraw.start(int(m_redrawGap - (now - m_lastDraw)));
+    }
 }
 
 void Overlay::hideText()
 {
     m_has = false;
     m_minH = 0;
+    m_redraw.stop();
     if (!m_probe)
         hide();
 }

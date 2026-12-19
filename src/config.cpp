@@ -118,6 +118,11 @@ void Settings::load()
     showEnglish = s.value("showEnglish", d.showEnglish).toBool();
     packsUrl = s.value("packsUrl", d.packsUrl).toString();
     lastProfile = s.value("lastProfile").toString();
+    captureFps = s.value("captureFps", d.captureFps).toInt();
+    captureLowPriority = s.value("captureLowPriority", d.captureLowPriority).toBool();
+    captureReleaseFirst = s.value("captureReleaseFirst", d.captureReleaseFirst).toBool();
+    topmost = s.value("topmost", d.topmost).toString();
+    overlayFps = s.value("overlayFps", d.overlayFps).toInt();
     checkUpdates = s.value("checkUpdates", d.checkUpdates).toBool();
     skipVersion = s.value("skipVersion").toString();
     igdbId = s.value("igdbId").toString();
@@ -153,6 +158,11 @@ void Settings::save() const
     s.setValue("showEnglish", showEnglish);
     s.setValue("packsUrl", packsUrl);
     s.setValue("lastProfile", lastProfile);
+    s.setValue("captureFps", captureFps);
+    s.setValue("captureLowPriority", captureLowPriority);
+    s.setValue("captureReleaseFirst", captureReleaseFirst);
+    s.setValue("topmost", topmost);
+    s.setValue("overlayFps", overlayFps);
     s.setValue("checkUpdates", checkUpdates);
     s.setValue("skipVersion", skipVersion);
     s.setValue("igdbId", igdbId);

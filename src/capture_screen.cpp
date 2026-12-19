@@ -5,6 +5,7 @@
 #include "capture.h"
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QGuiApplication>
 #include <QMutex>
 #include <QPixmap>
@@ -35,6 +36,11 @@ public:
         connect(&m_timer, &QTimer::timeout, this, &QtScreenSource::tick);
     }
     void setAreas(const Areas &a) override { m_areas = a; }
+    void setOptions(const CaptureOptions &o) override
+    {
+        m_opt = o;
+        m_timer.setInterval(o.fps > 0 ? std::max(5, 1000 / o.fps) : 16);
+    }
     bool start(QString *why) override
     {
         if (!screen()) {
@@ -86,6 +92,11 @@ public:
         m_areas = a;
     }
     QString name() const override { return QStringLiteral("screen (DXGI)"); }
+    void setOptions(const CaptureOptions &o) override
+    {
+        QMutexLocker l(&m_mutex);
+        m_opt = o;
+    }
 
     bool start(QString *why) override
     {
@@ -95,7 +106,7 @@ public:
         m_stop = false;
         m_thread = QThread::create([this] { loop(); });
         m_thread->setObjectName(QStringLiteral("screen capture"));
-        m_thread->start(QThread::TimeCriticalPriority);
+        m_thread->start(m_opt.lowPriority ? QThread::NormalPriority : QThread::TimeCriticalPriority);
         return true;
     }
     void stop() override
@@ -175,7 +186,8 @@ private:
         return true;
     }
 
-    QImage copyArea(ID3D11Texture2D *desk, const QRect &want, int slot)
+    // the area copied on the card into its staging texture (empty: nothing to copy)
+    QRect copyIn(ID3D11Texture2D *desk, const QRect &want, int slot)
     {
         const QRect r = want.intersected(QRect(0, 0, m_desk.width(), m_desk.height()));
         if (r.isEmpty())
@@ -201,8 +213,28 @@ private:
         }
         D3D11_BOX box{UINT(r.left()), UINT(r.top()), 0, UINT(r.right() + 1), UINT(r.bottom() + 1), 1};
         m_ctx->CopySubresourceRegion(st.Get(), 0, 0, 0, 0, desk, 0, &box);
+        return r;
+    }
+
+    // the copy read back to memory. wait=false: asks the card without blocking and sleeps between asks
+    QImage readOut(const QRect &r, int slot, bool wait)
+    {
+        if (r.isEmpty())
+            return {};
+        ID3D11Texture2D *st = m_stagings[slot].Get();
+        D3D11_TEXTURE2D_DESC sd{};
+        st->GetDesc(&sd);
         D3D11_MAPPED_SUBRESOURCE m{};
-        if (FAILED(m_ctx->Map(st.Get(), 0, D3D11_MAP_READ, 0, &m)))
+        HRESULT hr;
+        if (wait) {
+            hr = m_ctx->Map(st, 0, D3D11_MAP_READ, 0, &m);
+        } else {
+            m_ctx->Flush();
+            int tries = 0;
+            while ((hr = m_ctx->Map(st, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &m)) == DXGI_ERROR_WAS_STILL_DRAWING && ++tries < 200)
+                QThread::usleep(500);
+        }
+        if (FAILED(hr))
             return {};
         QImage img(r.width(), r.height(), QImage::Format_ARGB32);
         if (sd.Format == DXGI_FORMAT_R16G16B16A16_FLOAT) {
@@ -226,7 +258,7 @@ private:
             for (int y = 0; y < r.height(); ++y)
                 memcpy(img.scanLine(y), static_cast<const uint8_t *>(m.pData) + size_t(y) * m.RowPitch, size_t(r.width()) * 4);
         }
-        m_ctx->Unmap(st.Get(), 0);
+        m_ctx->Unmap(st, 0);
         return img;
     }
 
@@ -244,7 +276,22 @@ private:
     void loop()
     {
         int lost = 0;
+        QElapsedTimer clock;
+        clock.start();
+        qint64 next = 0; // the next picture no sooner than this
         while (!m_stop) {
+            CaptureOptions o;
+            {
+                QMutexLocker l(&m_mutex);
+                o = m_opt;
+            }
+            if (o.fps > 0) {
+                const qint64 wait = next - clock.elapsed();
+                if (wait > 0) { // the screen's frames pile up meanwhile: the next one asked for is the newest
+                    QThread::msleep(ulong(std::min<qint64>(wait, 100)));
+                    continue;
+                }
+            }
             if (!m_dup) {
                 QString why;
                 if (!duplicate(&why)) {
@@ -280,10 +327,21 @@ private:
             }
             QImage d, s;
             if (tex) {
-                d = copyArea(tex.Get(), a.dialogue, 0);
-                s = copyArea(tex.Get(), a.speaker, 1);
+                const QRect rd = copyIn(tex.Get(), a.dialogue, 0), rs = copyIn(tex.Get(), a.speaker, 1);
+                if (o.releaseFirst) {
+                    tex.Reset();
+                    res.Reset();
+                    m_dup->ReleaseFrame();
+                }
+                d = readOut(rd, 0, !o.releaseFirst);
+                s = readOut(rs, 1, !o.releaseFirst);
+                if (!o.releaseFirst)
+                    m_dup->ReleaseFrame();
+            } else {
+                m_dup->ReleaseFrame();
             }
-            m_dup->ReleaseFrame();
+            if (o.fps > 0)
+                next = clock.elapsed() + 1000 / o.fps;
             if (!d.isNull())
                 emit grabbed(d, s, QDateTime::currentMSecsSinceEpoch());
         }
@@ -318,6 +376,11 @@ public:
     {
         m_dxgi.setAreas(a);
         m_qt.setAreas(a);
+    }
+    void setOptions(const CaptureOptions &o) override
+    {
+        m_dxgi.setOptions(o);
+        m_qt.setOptions(o);
     }
     bool start(QString *why) override
     {

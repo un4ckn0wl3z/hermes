@@ -42,6 +42,12 @@ struct Settings {
     QString place = QStringLiteral("below"); // "below", "above", "cover" (over the original), "custom" (the game's own box)
     bool showEnglish = false;
     QString packsUrl = QStringLiteral("https://raw.githubusercontent.com/un4ckn0wl3z/hermes/main/packs");
+    // less work while a game / video plays (การแสดงผล → ลดการกระตุก)
+    int captureFps = 30;          // pictures a second at most (0 = every frame, the old way)
+    bool captureLowPriority = true;
+    bool captureReleaseFirst = true;
+    QString topmost = QStringLiteral("covered"); // covered / always / off
+    int overlayFps = 20;          // redraws a second while words stream in (0 = every word)
     bool checkUpdates = true; // look for a newer release on GitHub when Hermes opens
     QString skipVersion;      // "don't tell me again" for this release
     QString igdbId, igdbSecret; // a Twitch app's Client ID / Secret, for game details from IGDB

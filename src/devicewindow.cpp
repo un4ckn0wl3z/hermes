@@ -152,8 +152,8 @@ void DeviceWindow::frame(const QVideoFrame &f)
         layoutSubtitle();
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (now - m_lastGrab < 33 && m_pickStep < 0)
-        return; // 30 reads a second are plenty
+    if (now - m_lastGrab < m_gapMs && m_pickStep < 0)
+        return; // 30 reads a second are plenty (settings)
     if (m_areas.dialogue.isEmpty() && m_pickStep < 0)
         return;
     m_lastGrab = now;
@@ -366,6 +366,13 @@ void DeviceSource::setAreas(const Areas &a)
 {
     if (m_w)
         m_w->setAreas(a);
+}
+
+void DeviceSource::setOptions(const CaptureOptions &o)
+{
+    m_opt = o;
+    if (m_w)
+        m_w->setMaxFps(o.fps);
 }
 
 bool DeviceSource::start(QString *why) { return m_w && m_w->open(m_id, m_sound, why); }

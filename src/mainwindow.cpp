@@ -432,6 +432,7 @@ void MainWindow::startStop()
         m_source = makeScreenSource(chosenScreen()->name(), this);
         m_overlay->setArea(chosenScreen(), m_profile.dialogue, m_profile.output);
     }
+    m_source->setOptions(captureOptions());
     QString why;
     if (!m_pipe->start(m_source, &why)) {
         m_status->setText(why);
@@ -1076,6 +1077,31 @@ QWidget *MainWindow::buildLook()
     rf->addRow(QStringLiteral("ที่อยู่คลังคำแปล (packs)"), m_packsUrl);
     rf->addRow(m_checkUpd);
     v->addWidget(r);
+
+    auto *perf = new QGroupBox(QStringLiteral("ลดการกระตุก (เกม / วิดีโอที่เล่นอยู่)"));
+    auto *pf = new QFormLayout(perf);
+    m_capFps = new QSpinBox;
+    m_capFps->setRange(0, 240);
+    m_capFps->setSuffix(QStringLiteral(" ครั้ง/วินาที"));
+    m_capFps->setSpecialValueText(QStringLiteral("ทุกเฟรม (แบบเดิม)"));
+    m_capLow = new QCheckBox(QStringLiteral("จับภาพด้วย priority ปกติ ไม่แย่ง CPU เกม (มีผลตอนกดเริ่มใหม่)"));
+    m_capRelease = new QCheckBox(QStringLiteral("คืนภาพหน้าจอให้ Windows ก่อนอ่าน ไม่ให้ CPU นั่งรอการ์ดจอ"));
+    m_topmost = new QComboBox;
+    m_topmost->addItem(QStringLiteral("เฉพาะตอนมีหน้าต่างอื่นมาทับ"), QStringLiteral("covered"));
+    m_topmost->addItem(QStringLiteral("ทุก 1 วินาที (แบบเดิม)"), QStringLiteral("always"));
+    m_topmost->addItem(QStringLiteral("ไม่ดัน"), QStringLiteral("off"));
+    m_ovFps = new QSpinBox;
+    m_ovFps->setRange(0, 120);
+    m_ovFps->setSuffix(QStringLiteral(" ครั้ง/วินาที"));
+    m_ovFps->setSpecialValueText(QStringLiteral("ทุกคำ (แบบเดิม)"));
+    pf->addRow(QStringLiteral("จับภาพจอสูงสุด"), m_capFps);
+    pf->addRow(m_capLow);
+    pf->addRow(m_capRelease);
+    pf->addRow(QStringLiteral("ดันคำแปลขึ้นบนสุด"), m_topmost);
+    pf->addRow(QStringLiteral("วาดคำแปลใหม่ขณะคำกำลังมา สูงสุด"), m_ovFps);
+    pf->addRow(note(QStringLiteral("ค่าเริ่ม 30 / ปกติ / คืนก่อน / เมื่อโดนทับ / 20 — ตั้งทุกช่องเป็น \"แบบเดิม\" = เหมือน 0.2.0. "
+                                   "ตอนคำแปลขึ้น Windows ต้องผสมภาพหน้าต่างคำแปลกับเกม (overlay ทุกตัวเป็นแบบนี้); ตอนไม่มีซับ หน้าต่างคำแปลถูกซ่อนจริง")));
+    v->addWidget(perf);
     v->addStretch();
     for (QPushButton *b : {m_color, m_outline})
         connect(b, &QPushButton::clicked, this, [this, b] {
@@ -1099,6 +1125,11 @@ QWidget *MainWindow::buildLook()
     connect(m_place, &QComboBox::currentIndexChanged, this, changed);
     connect(m_showEn, &QCheckBox::toggled, this, changed);
     connect(m_checkUpd, &QCheckBox::toggled, this, changed);
+    for (QCheckBox *c : {m_capLow, m_capRelease})
+        connect(c, &QCheckBox::toggled, this, changed);
+    for (QSpinBox *s : {m_capFps, m_ovFps})
+        connect(s, &QSpinBox::valueChanged, this, changed);
+    connect(m_topmost, &QComboBox::currentIndexChanged, this, changed);
     connect(m_packsUrl, &QLineEdit::editingFinished, this, changed);
     return w;
 }
@@ -1288,6 +1319,11 @@ void MainWindow::settingsToUi()
     m_place->setCurrentIndex(pi >= 0 ? pi : 0);
     m_showEn->setChecked(m_set.showEnglish);
     m_checkUpd->setChecked(m_set.checkUpdates);
+    m_capFps->setValue(m_set.captureFps);
+    m_capLow->setChecked(m_set.captureLowPriority);
+    m_capRelease->setChecked(m_set.captureReleaseFirst);
+    m_topmost->setCurrentIndex(std::max(0, m_topmost->findData(m_set.topmost)));
+    m_ovFps->setValue(m_set.overlayFps);
     m_stable->setValue(m_set.stableMs);
     m_maxWait->setValue(m_set.maxWaitMs);
     m_hold->setValue(m_set.holdMs);
@@ -1312,6 +1348,11 @@ void MainWindow::uiToSettings()
     m_set.place = m_place->currentData().toString();
     m_set.showEnglish = m_showEn->isChecked();
     m_set.checkUpdates = m_checkUpd->isChecked();
+    m_set.captureFps = m_capFps->value();
+    m_set.captureLowPriority = m_capLow->isChecked();
+    m_set.captureReleaseFirst = m_capRelease->isChecked();
+    m_set.topmost = m_topmost->currentData().toString();
+    m_set.overlayFps = m_ovFps->value();
     m_set.stableMs = m_stable->value();
     m_set.maxWaitMs = m_maxWait->value();
     m_set.holdMs = m_hold->value();
@@ -1325,8 +1366,21 @@ void MainWindow::applySettings()
     m_set.save();
     m_pipe->setSettings(m_set);
     m_overlay->setLook(SubtitleLook::from(m_set), m_set.place);
+    m_overlay->setTopmostMode(m_set.topmost);
+    m_overlay->setMaxRedraws(m_set.overlayFps);
+    if (m_source)
+        m_source->setOptions(captureOptions());
     if (m_device)
         m_device->setLook(SubtitleLook::from(m_set), m_set.place);
+}
+
+CaptureOptions MainWindow::captureOptions() const
+{
+    CaptureOptions o;
+    o.fps = m_set.captureFps;
+    o.lowPriority = m_set.captureLowPriority;
+    o.releaseFirst = m_set.captureReleaseFirst;
+    return o;
 }
 
 void MainWindow::registerHotkeys()
