@@ -1,5 +1,6 @@
 // The parts that don't need Windows: keys, memory, packs, translators (against a fake server), the
 // pipeline from read text to shown Thai.
+#include "config.h"
 #include "gameinfo.h"
 #include "memory.h"
 #include "pipeline.h"
@@ -238,6 +239,15 @@ private slots:
         QCOMPARE(mergeGlossary(g, info.glossary), 0); // a person's entry stays
         QVERIFY(readAiGameInfo(QStringLiteral("{\"known\": false}"), &info, &why));
         QVERIFY(!info.known);
+    }
+
+    void versions()
+    {
+        QVERIFY(compareVersions(QStringLiteral("v0.2.0"), QStringLiteral("0.1.0")) > 0);
+        QCOMPARE(compareVersions(QStringLiteral("v0.2"), QStringLiteral("0.2.0")), 0);
+        QVERIFY(compareVersions(QStringLiteral("0.10.0"), QStringLiteral("0.9.9")) > 0);
+        QVERIFY(compareVersions(QStringLiteral("v1.0.0-beta"), QStringLiteral("1.0.1")) < 0);
+        QVERIFY(compareVersions(QStringLiteral("v0.3.0"), QString()) > 0);
     }
 
     void tidyAnswers()

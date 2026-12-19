@@ -76,6 +76,7 @@ private:
     void addHistoryRow(const Line &l);
     void registerHotkeys();
     void checkForeground();
+    void checkForUpdate();
     void igdbSearch();
     void aiFill();
     bool igdbKeysDialog();
@@ -116,7 +117,8 @@ private:
     QSpinBox *m_fontPx, *m_bg, *m_stable, *m_maxWait, *m_hold, *m_history;
     QDoubleSpinBox *m_ocrScale;
     QPushButton *m_color, *m_outline;
-    QCheckBox *m_showEn;
+    QCheckBox *m_showEn, *m_checkUpd;
+    QLabel *m_update;
     QLineEdit *m_packsUrl;
     // history
     QTableWidget *m_hist;

@@ -118,6 +118,8 @@ void Settings::load()
     showEnglish = s.value("showEnglish", d.showEnglish).toBool();
     packsUrl = s.value("packsUrl", d.packsUrl).toString();
     lastProfile = s.value("lastProfile").toString();
+    checkUpdates = s.value("checkUpdates", d.checkUpdates).toBool();
+    skipVersion = s.value("skipVersion").toString();
     igdbId = s.value("igdbId").toString();
     igdbSecret = s.value("igdbSecret").toString();
     // 0.1.2: reading sooner (the old defaults, if they were never changed, move to the new ones)
@@ -151,10 +153,35 @@ void Settings::save() const
     s.setValue("showEnglish", showEnglish);
     s.setValue("packsUrl", packsUrl);
     s.setValue("lastProfile", lastProfile);
+    s.setValue("checkUpdates", checkUpdates);
+    s.setValue("skipVersion", skipVersion);
     s.setValue("igdbId", igdbId);
     s.setValue("igdbSecret", igdbSecret);
     s.setValue("ver", 2);
     s.sync();
+}
+
+int compareVersions(const QString &a, const QString &b)
+{
+    auto parts = [](QString v) {
+        v = v.trimmed();
+        if (v.startsWith(u'v', Qt::CaseInsensitive))
+            v.remove(0, 1);
+        v = v.section(u'-', 0, 0); // "1.2.0-beta" → 1.2.0
+        QList<int> n;
+        for (const QString &p : v.split(u'.'))
+            n << p.toInt();
+        while (n.size() < 3)
+            n << 0;
+        return n;
+    };
+    const QList<int> x = parts(a), y = parts(b);
+    for (int i = 0; i < std::max(x.size(), y.size()); ++i) {
+        const int p = i < x.size() ? x[i] : 0, q = i < y.size() ? y[i] : 0;
+        if (p != q)
+            return p < q ? -1 : 1;
+    }
+    return 0;
 }
 
 namespace store {

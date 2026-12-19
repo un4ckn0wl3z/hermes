@@ -5,6 +5,11 @@
 เลือกพื้นที่ที่ซับเดิมขึ้น → Hermes อ่านข้อความ (OCR) → แปลด้วย AI ในเครื่อง (Ollama) / API / DeepL → แสดงคำแปลลอยบนจอ
 บรรทัดที่เคยแปลแล้ว (ของเราเองหรือของคนอื่นที่แชร์ไว้) ขึ้นทันทีโดยไม่ต้องแปลใหม่
 
+## โหลด
+
+[**Releases**](https://github.com/un4ckn0wl3z/hermes/releases/latest) → `Hermes-…-windows-x64.zip` → แตกไฟล์ → เปิด `Hermes.exe` (ไม่ต้องติดตั้ง)
+Hermes บอกเองเมื่อมีตัวใหม่ (ปิดได้ในแท็บการแสดงผล) — แตกตัวใหม่ทับได้เลย ตั้งค่าและคลังอยู่ใน `%APPDATA%\un4ckn0wl3z\Hermes`
+
 ## ใช้ยังไง
 
 1. แท็บ **เล่น** → **เกมใหม่** ตั้งชื่อเกม (คลังคำแปลผูกกับชื่อนี้)
@@ -77,7 +82,10 @@ cmake --build build
 QT_QPA_PLATFORM=offscreen ./build/hermes_tests
 ```
 
-GitHub Actions ทำ `Hermes-windows-x64.zip` ให้ทุก push (Actions → build → Artifacts)
+GitHub Actions ทำ zip ให้ทุก push (Actions → build → Artifacts)
+
+ออก release: แก้ `VERSION` ใน `CMakeLists.txt` → commit → `git tag v0.2.0 && git push origin v0.2.0`
+CI จะ build + เทส แล้วสร้าง GitHub Release พร้อม zip และ .sha256 (tag กับ VERSION ต้องตรงกัน ไม่งั้น CI ไม่ยอม)
 
 ข้อมูลอยู่ที่ `%APPDATA%\un4ckn0wl3z\Hermes` (hermes.ini, profiles\, memory.db, hermes.log)
 

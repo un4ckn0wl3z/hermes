@@ -14,6 +14,9 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
+#include <QUrl>
+#include <QNetworkRequest>
+#include <QDesktopServices>
 #include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFile>
@@ -133,6 +136,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
     fillSources();
     loadProfiles(m_set.lastProfile);
     registerHotkeys();
+    QTimer::singleShot(4000, this, &MainWindow::checkForUpdate); // after start-up, never in its way
 }
 
 MainWindow::~MainWindow()
@@ -222,6 +226,20 @@ QWidget *MainWindow::buildPlay()
     lf->addRow(QStringLiteral("แปล"), m_th);
     lf->addRow(QStringLiteral("เวลา"), m_timing);
     v->addWidget(live);
+    m_update = new QLabel;
+    m_update->setWordWrap(true);
+    m_update->setStyleSheet(QStringLiteral("background:#203a2a;border:1px solid #3c7a52;border-radius:4px;padding:6px"));
+    m_update->hide();
+    connect(m_update, &QLabel::linkActivated, this, [this](const QString &link) {
+        if (link.startsWith(QStringLiteral("skip:"))) {
+            m_set.skipVersion = link.mid(5);
+            m_set.save();
+        } else {
+            QDesktopServices::openUrl(QUrl(link));
+        }
+        m_update->hide();
+    });
+    v->addWidget(m_update);
     m_status = new QLabel;
     m_status->setWordWrap(true);
     v->addWidget(m_status);
@@ -761,6 +779,36 @@ void MainWindow::aiFill()
     });
 }
 
+void MainWindow::checkForUpdate()
+{
+    if (!m_set.checkUpdates || qEnvironmentVariableIsSet("HERMES_SHOTS"))
+        return;
+    QNetworkRequest req(QUrl(QStringLiteral("https://api.github.com/repos/un4ckn0wl3z/hermes/releases/latest")));
+    req.setRawHeader("Accept", "application/vnd.github+json");
+    req.setHeader(QNetworkRequest::UserAgentHeader, QByteArray("Hermes/" HERMES_VERSION));
+    req.setTransferTimeout(10000);
+    QNetworkReply *r = m_net->get(req);
+    connect(r, &QNetworkReply::finished, this, [this, r] {
+        r->deleteLater();
+        if (r->error() != QNetworkReply::NoError) { // offline, or no release yet: say nothing
+            qInfo("update check: %s", qPrintable(r->errorString()));
+            return;
+        }
+        const QJsonObject o = QJsonDocument::fromJson(r->readAll()).object();
+        const QString tag = o.value(QStringLiteral("tag_name")).toString();
+        const QString url = o.value(QStringLiteral("html_url")).toString();
+        if (tag.isEmpty() || o.value(QStringLiteral("draft")).toBool() || o.value(QStringLiteral("prerelease")).toBool())
+            return;
+        qInfo("update check: latest %s, this %s", qPrintable(tag), HERMES_VERSION);
+        if (compareVersions(tag, QStringLiteral(HERMES_VERSION)) <= 0 || compareVersions(tag, m_set.skipVersion) == 0)
+            return;
+        m_update->setText(QStringLiteral("มี Hermes %1 ใหม่ (ตัวนี้ v%2) — <a href=\"%3\" style=\"color:#8fd6a8\">เปิดหน้าโหลด</a> · "
+                                         "<a href=\"skip:%1\" style=\"color:#9aa3ad\">ไม่ต้องบอกเรื่องรุ่นนี้อีก</a>")
+                              .arg(tag.toHtmlEscaped(), QStringLiteral(HERMES_VERSION), url.toHtmlEscaped()));
+        m_update->show();
+    });
+}
+
 void MainWindow::updateMemoryInfo()
 {
     m_memInfo->setText(QStringLiteral("%1 บรรทัดในเครื่อง (ยังไม่ได้แชร์ %2) · ชื่อในคลัง: %3").arg(m_memory->count()).arg(m_memory->unshared()).arg(m_profile.slug()));
@@ -999,6 +1047,7 @@ QWidget *MainWindow::buildLook()
     f->addRow(QStringLiteral("พื้นหลังทึบ"), m_bg);
     f->addRow(QStringLiteral("ตำแหน่ง"), m_place);
     f->addRow(m_showEn);
+    m_checkUpd = new QCheckBox(QStringLiteral("เช็กเวอร์ชันใหม่ตอนเปิดโปรแกรม (ถาม GitHub ครั้งเดียว ไม่โหลดอะไรเอง)"));
     v->addWidget(g);
     auto *r = new QGroupBox(QStringLiteral("การอ่าน"));
     auto *rf = new QFormLayout(r);
@@ -1025,6 +1074,7 @@ QWidget *MainWindow::buildLook()
     rf->addRow(QStringLiteral("ขยายภาพก่อนอ่าน (ตัวเล็ก = ขยายมาก)"), m_ocrScale);
     rf->addRow(QStringLiteral("บรรทัดก่อนหน้าที่ส่งไปเป็นบริบท"), m_history);
     rf->addRow(QStringLiteral("ที่อยู่คลังคำแปล (packs)"), m_packsUrl);
+    rf->addRow(m_checkUpd);
     v->addWidget(r);
     v->addStretch();
     for (QPushButton *b : {m_color, m_outline})
@@ -1048,6 +1098,7 @@ QWidget *MainWindow::buildLook()
     connect(m_ocrScale, &QDoubleSpinBox::valueChanged, this, changed);
     connect(m_place, &QComboBox::currentIndexChanged, this, changed);
     connect(m_showEn, &QCheckBox::toggled, this, changed);
+    connect(m_checkUpd, &QCheckBox::toggled, this, changed);
     connect(m_packsUrl, &QLineEdit::editingFinished, this, changed);
     return w;
 }
@@ -1236,6 +1287,7 @@ void MainWindow::settingsToUi()
     const int pi = m_place->findData(m_set.place);
     m_place->setCurrentIndex(pi >= 0 ? pi : 0);
     m_showEn->setChecked(m_set.showEnglish);
+    m_checkUpd->setChecked(m_set.checkUpdates);
     m_stable->setValue(m_set.stableMs);
     m_maxWait->setValue(m_set.maxWaitMs);
     m_hold->setValue(m_set.holdMs);
@@ -1259,6 +1311,7 @@ void MainWindow::uiToSettings()
     m_set.bgOpacity = m_bg->value();
     m_set.place = m_place->currentData().toString();
     m_set.showEnglish = m_showEn->isChecked();
+    m_set.checkUpdates = m_checkUpd->isChecked();
     m_set.stableMs = m_stable->value();
     m_set.maxWaitMs = m_maxWait->value();
     m_set.holdMs = m_hold->value();

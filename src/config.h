@@ -42,12 +42,17 @@ struct Settings {
     QString place = QStringLiteral("below"); // "below", "above", "cover" (over the original), "custom" (the game's own box)
     bool showEnglish = false;
     QString packsUrl = QStringLiteral("https://raw.githubusercontent.com/un4ckn0wl3z/hermes/main/packs");
+    bool checkUpdates = true; // look for a newer release on GitHub when Hermes opens
+    QString skipVersion;      // "don't tell me again" for this release
     QString igdbId, igdbSecret; // a Twitch app's Client ID / Secret, for game details from IGDB
     QString lastProfile;
 
     void load();
     void save() const;
 };
+
+// a < b → negative, same → 0, a > b → positive; "v0.2.0" and "0.2" both work
+int compareVersions(const QString &a, const QString &b);
 
 namespace store {
 QString dir();                 // Hermes' folder
