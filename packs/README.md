@@ -29,3 +29,15 @@ Hermes โหลดจาก `https://raw.githubusercontent.com/un4ckn0wl3z/herm
 1. Hermes → แท็บ **เกม** → **ส่งออกเฉพาะที่ยังไม่แชร์…**
 2. รวมกับไฟล์เดิม: `python scripts/check_packs.py --merge packs/<เกม>/th.jsonl ไฟล์ที่ส่งออก.jsonl packs/<เกม>/th.jsonl`
 3. ส่ง Pull Request — CI ตรวจรูปแบบให้
+
+## เกมที่ถอดซับภาษาอังกฤษออกมาได้
+
+แปลทั้งเกมล่วงหน้าได้เลย (แนะนำ Ollama `gemma4:31b` ปล่อยรันข้ามคืน):
+
+```
+python scripts/hermes_pack.py extract ไฟล์ซับ... -o lines.jsonl
+python scripts/hermes_pack.py translate lines.jsonl --game "ชื่อเกมใน Hermes" --context "%APPDATA%\un4ckn0wl3z\Hermes\profiles\<ชื่อเกม>.json"
+```
+
+อ่าน .txt .srt .vtt .csv .tsv .json — ไฟล์แบบอื่นให้ AI agent ใช้ skill [`skills/hermes-pack`](../skills/hermes-pack/SKILL.md) แปลงให้ (Claude Code, Codex ฯลฯ อ่าน SKILL.md แล้วทำตามได้)
+หยุดกลางทางได้ รันคำสั่งเดิมจะทำต่อ — ได้ `packs/<ชื่อเกม>/th.jsonl` แล้วตรวจ + ส่ง PR ตามข้างบน

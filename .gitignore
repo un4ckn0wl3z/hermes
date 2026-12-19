@@ -3,3 +3,7 @@ build/
 *.user
 .vs/
 .vscode/
+packs/**/*.work
+packs/**/*.new
+lines.jsonl
+__pycache__/

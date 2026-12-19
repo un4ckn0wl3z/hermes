@@ -72,6 +72,8 @@ Hermes บอกเองเมื่อมีตัวใหม่ (ปิด�
 ชื่อผู้เล่นของเราจะไม่ติดไปในไฟล์ (เป็น `{player}` แล้วเติมชื่อของคนที่โหลด)
 โหลด: **โหลดคลังของเกมนี้จาก repo** — ดู `packs/README.md`
 
+เกมที่ถอดไฟล์ซับภาษาอังกฤษออกมาได้: แปลทั้งเกมล่วงหน้าด้วย `scripts/hermes_pack.py` (แนะนำ Ollama `gemma4:31b`) หรือให้ AI agent ทำตาม skill [`skills/hermes-pack`](skills/hermes-pack/SKILL.md) — ดู `packs/README.md`
+
 ## Build
 
 Qt 6 (Widgets, Network, Sql, Multimedia), CMake, C++20 — Windows (MSVC) ได้ทุกส่วน; Linux build ได้เพื่อรัน test (ไม่มี OCR)
