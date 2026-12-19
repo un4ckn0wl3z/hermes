@@ -5,6 +5,12 @@
 `<ชื่อเกม>` คือชื่อในคลังที่ Hermes แสดงในแท็บ **เกม** (ตัวพิมพ์เล็ก ตัวเลข และ `-` เช่น `elden-ring`)
 Hermes โหลดจาก `https://raw.githubusercontent.com/un4ckn0wl3z/hermes/main/packs/<ชื่อเกม>/th.jsonl` (เปลี่ยนได้ในแท็บ การแสดงผล)
 
+## ตัวอย่าง (demo)
+
+[`grand-theft-auto-vi-an-extended-look`](grand-theft-auto-vi-an-extended-look/th.jsonl) — 426 บรรทัด แปลด้วย `gemma4:31b` ระหว่างดูตัวอย่าง GTA VI ([Grand Theft Auto VI: An Extended Look](https://youtu.be/tJbzMqJGH4k)) ใน Hermes
+
+ลองเอง: Hermes → **เกมใหม่** ตั้งชื่อ `Grand Theft Auto VI An Extended Look` → แท็บ **เกม** → **โหลดคลังของเกมนี้จาก repo** → เปิดวิดีโอ (เปิดซับอังกฤษ) เลือกพื้นที่ซับ แล้วกดเริ่ม — บรรทัดที่อยู่ในคลังขึ้นทันทีโดยไม่ต้องเรียก AI
+
 ## รูปแบบ
 
 บรรทัดแรกเป็นหัวไฟล์ แล้วบรรทัดละหนึ่ง JSON
