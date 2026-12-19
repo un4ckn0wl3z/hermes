@@ -15,6 +15,7 @@ struct Profile {
     QString source;       // "screen:<QScreen name>" or "device:<camera id>"
     QRect dialogue;       // where the original subtitle/dialogue is, in the source's pixels
     QRect speaker;        // where the speaker's name is (empty: none)
+    QRect output;         // where the translation goes (place "custom"; empty: by the original)
     QStringList exes;     // PC games: their .exe names, to pick this profile when they're in front
     GameContext ctx;      // name, summary, player, characters, glossary, notes
     QString slug() const; // the memory's and the pack's key for this game
@@ -38,7 +39,7 @@ struct Settings {
     int fontPx = 30;
     QColor color = Qt::white, outline = Qt::black;
     int bgOpacity = 55; // %
-    QString place = QStringLiteral("below"); // "cover" (over the original), "below", "above"
+    QString place = QStringLiteral("below"); // "below", "above", "cover" (over the original), "custom" (the game's own box)
     bool showEnglish = false;
     QString packsUrl = QStringLiteral("https://raw.githubusercontent.com/un4ckn0wl3z/hermes/main/packs");
     QString lastProfile;

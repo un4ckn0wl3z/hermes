@@ -12,9 +12,9 @@ class AreaPicker : public QWidget {
     Q_OBJECT
 public:
     // current: the areas now (the screen's pixels), drawn to start from
-    AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &speaker);
+    AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &speaker, const QRect &output, int firstStep = 0);
 signals:
-    void picked(const QRect &dialogue, const QRect &speaker); // the screen's pixels; speaker may be empty
+    void picked(const QRect &dialogue, const QRect &speaker, const QRect &output); // the screen's pixels; speaker/output may be empty
     void cancelled();
 
 protected:
@@ -27,10 +27,11 @@ protected:
 private:
     QRect toPixels(const QRect &logical) const;
     QRect toLogical(const QRect &pixels) const;
+    QRect &cur();
     QScreen *m_screen;
     QImage m_shot;
-    QRect m_dialogue, m_speaker; // logical, in this window
-    int m_step = 0;              // 0: dialogue, 1: speaker
+    QRect m_dialogue, m_speaker, m_output; // logical, in this window
+    int m_step = 0;                        // 0: dialogue, 1: speaker, 2: where the translation goes
     QPoint m_from;
     bool m_drag = false;
 };

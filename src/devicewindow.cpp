@@ -129,6 +129,12 @@ void DeviceWindow::setAreas(const Areas &a)
     layoutSubtitle();
 }
 
+void DeviceWindow::setOutput(const QRect &frameRect)
+{
+    m_output = frameRect;
+    layoutSubtitle();
+}
+
 void DeviceWindow::setLook(const SubtitleLook &look, const QString &place)
 {
     m_look = look;
@@ -195,13 +201,20 @@ void DeviceWindow::layoutSubtitle()
     const QRect a = toView(m_areas.dialogue);
     const QRectF vr = videoRect();
     QRectF r;
-    if (a.isEmpty()) {
+    const QRect out = toView(m_output);
+    if (m_place == QStringLiteral("custom") && !out.isEmpty()) {
+        const int h = std::max(out.height(), SubtitlePainter::height(m_look, out.width(), m_sub->m_th.isEmpty() ? QStringLiteral("ก") : m_sub->m_th,
+                                                                     m_sub->m_en, m_sub->m_sp));
+        r = QRectF(out.x(), out.y(), out.width(), h);
+    } else if (a.isEmpty()) {
         r = QRectF(vr.left() + vr.width() * 0.1, vr.bottom() - vr.height() * 0.22, vr.width() * 0.8, vr.height() * 0.2);
     } else {
         const int w = std::max(a.width(), int(vr.width() * 0.6));
         const int h = std::max(SubtitlePainter::height(m_look, w, m_sub->m_th.isEmpty() ? QStringLiteral("ก") : m_sub->m_th, m_sub->m_en, m_sub->m_sp),
                                m_place == QStringLiteral("cover") ? a.height() : 0);
-        const int y = m_place == QStringLiteral("cover") ? a.center().y() - h / 2 : m_place == QStringLiteral("above") ? a.top() - h - 4 : a.bottom() + 4;
+        int y = m_place == QStringLiteral("cover") ? a.center().y() - h / 2 : m_place == QStringLiteral("above") ? a.top() - h - 4 : a.bottom() + 4;
+        if (m_place != QStringLiteral("cover") && (y + h > vr.bottom() || y < vr.top())) // no room: the other side
+            y = y > a.top() ? a.top() - h - 4 : a.bottom() + 4;
         r = QRectF(a.center().x() - w / 2.0, std::clamp<double>(y, vr.top(), vr.bottom() - h), w, h);
     }
     m_sub->m_cover = m_place == QStringLiteral("cover") && !a.isEmpty();
@@ -225,11 +238,12 @@ void DeviceWindow::hideText()
     m_sub->update();
 }
 
-void DeviceWindow::startPicking()
+void DeviceWindow::startPicking(int firstStep)
 {
-    m_pickStep = 0;
+    m_pickStep = firstStep;
     m_pickD = m_areas.dialogue;
     m_pickS = m_areas.speaker;
+    m_pickO = m_output;
     setCursor(Qt::CrossCursor);
     viewport()->update();
 }
@@ -241,8 +255,9 @@ void DeviceWindow::drawForeground(QPainter *p, const QRectF &)
     p->fillRect(QRect(0, 0, viewport()->width(), 40), QColor(0, 0, 0, 190));
     p->setPen(Qt::white);
     p->drawText(QRect(12, 0, viewport()->width() - 24, 40), Qt::AlignVCenter,
-                m_pickStep == 0 ? tr("Drag around where the original text shows.  Enter: next  Esc: cancel")
-                                : tr("Now the speaker's name (if any).  Enter: done  S: no speaker  Backspace: back"));
+                m_pickStep == 0   ? QStringLiteral("1/3  ลากกรอบรอบที่ซับเดิมขึ้น   Enter: ต่อไป   Esc: ยกเลิก")
+                : m_pickStep == 1 ? QStringLiteral("2/3  กรอบชื่อคนพูด (ถ้ามี)   Enter: ต่อไป   S: ไม่มี   Backspace: ย้อน")
+                                  : QStringLiteral("3/3  กรอบที่จะให้คำแปลขึ้น   Enter: เสร็จ   S: วางอัตโนมัติ   Backspace: ย้อน"));
     auto box = [&](const QRect &f, const QColor &c) {
         const QRect v = toView(f);
         if (v.isEmpty())
@@ -253,6 +268,7 @@ void DeviceWindow::drawForeground(QPainter *p, const QRectF &)
     };
     box(m_pickD, QColor(0xF2, 0xC1, 0x4E));
     box(m_pickS, QColor(0x6E, 0xC8, 0xFF));
+    box(m_pickO, QColor(0x7E, 0xE0, 0x8E));
 }
 
 void DeviceWindow::mousePressEvent(QMouseEvent *e)
@@ -268,7 +284,7 @@ void DeviceWindow::mouseMoveEvent(QMouseEvent *e)
     if (m_pickStep < 0 || !m_drag)
         return QGraphicsView::mouseMoveEvent(e);
     const QRect r = QRect(toFrame(m_from), toFrame(e->position().toPoint())).normalized();
-    (m_pickStep == 0 ? m_pickD : m_pickS) = r;
+    (m_pickStep == 0 ? m_pickD : m_pickStep == 1 ? m_pickS : m_pickO) = r;
     viewport()->update();
 }
 
@@ -279,9 +295,9 @@ void DeviceWindow::mouseReleaseEvent(QMouseEvent *e)
     m_drag = false;
     const QRect r = QRect(toFrame(m_from), toFrame(e->position().toPoint())).normalized();
     if (r.width() >= 12 && r.height() >= 8) {
-        (m_pickStep == 0 ? m_pickD : m_pickS) = r;
-        if (m_pickStep == 0)
-            m_pickStep = 1;
+        (m_pickStep == 0 ? m_pickD : m_pickStep == 1 ? m_pickS : m_pickO) = r;
+        if (m_pickStep < 2)
+            ++m_pickStep;
     }
     viewport()->update();
 }
@@ -304,26 +320,29 @@ void DeviceWindow::keyPressEvent(QKeyEvent *e)
             viewport()->update();
             return;
         case Qt::Key_Backspace:
-            m_pickStep = 0;
+            if (m_pickStep > 0)
+                --m_pickStep;
             viewport()->update();
             return;
         case Qt::Key_S:
             if (m_pickStep == 1)
                 m_pickS = {};
+            if (m_pickStep == 2)
+                m_pickO = {};
             [[fallthrough]];
         case Qt::Key_Return:
         case Qt::Key_Enter:
             if (m_pickD.isEmpty())
                 return;
-            if (m_pickStep == 0 && e->key() != Qt::Key_S) {
-                m_pickStep = 1;
+            if (m_pickStep < 2) {
+                ++m_pickStep;
                 viewport()->update();
                 return;
             }
             m_pickStep = -1;
             unsetCursor();
             viewport()->update();
-            emit picked(m_pickD, m_pickS);
+            emit picked(m_pickD, m_pickS, m_pickO);
             return;
         default:
             break;

@@ -27,5 +27,6 @@ QString fill(const QString &tmpl, const QStringList &values);
 quint64 hash64(const QString &s);
 QSet<quint32> trigrams(const QString &key);
 double similarity(const QSet<quint32> &a, const QSet<quint32> &b); // Dice, 0–1
+double editRatio(const QString &a, const QString &b);                 // 1 − edits / longer length
 
 } // namespace textkey

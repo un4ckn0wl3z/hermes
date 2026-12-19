@@ -5,7 +5,8 @@
 #include <QPainter>
 #include <QScreen>
 
-AreaPicker::AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &speaker) : m_screen(screen)
+AreaPicker::AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &speaker, const QRect &output, int firstStep)
+    : m_screen(screen), m_step(firstStep)
 {
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool);
     setAttribute(Qt::WA_DeleteOnClose);
@@ -13,6 +14,7 @@ AreaPicker::AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &spea
     m_shot = screen->grabWindow(0).toImage();
     m_dialogue = toLogical(dialogue);
     m_speaker = toLogical(speaker);
+    m_output = toLogical(output);
     setGeometry(screen->geometry());
 }
 
@@ -50,13 +52,15 @@ void AreaPicker::paintEvent(QPaintEvent *)
     };
     box(m_dialogue, QColor(0xF2, 0xC1, 0x4E), tr("Text"));
     box(m_speaker, QColor(0x6E, 0xC8, 0xFF), tr("Speaker"));
+    box(m_output, QColor(0x7E, 0xE0, 0x8E), tr("Translation"));
     QFont f = font();
     f.setPixelSize(18);
     p.setFont(f);
     p.setPen(Qt::white);
-    const QString help = m_step == 0 ? tr("Drag a box around where the original subtitle / dialogue appears — leave room for 2–3 lines.   "
-                                          "Enter: next   Esc: cancel")
-                                     : tr("Now the speaker's name (if the game shows one).   S or Enter: no speaker / done   Backspace: back   Esc: cancel");
+    const QString help =
+        m_step == 0   ? QStringLiteral("1/3  ลากกรอบรอบที่ซับ / บทพูดเดิมขึ้น (เผื่อ 2–3 บรรทัด)      Enter: ต่อไป   Esc: ยกเลิก")
+        : m_step == 1 ? QStringLiteral("2/3  กรอบชื่อคนพูด (ถ้าเกมมี)      Enter: ต่อไป   S: ไม่มี   Backspace: ย้อน   Esc: ยกเลิก")
+                      : QStringLiteral("3/3  ลากกรอบที่จะให้คำแปลขึ้น (ไม่ทับซับเดิม)      Enter: เสร็จ   S: วางอัตโนมัติ (ใต้/เหนือซับเดิม)   Backspace: ย้อน");
     p.fillRect(QRect(0, 0, width(), 44), QColor(0, 0, 0, 180));
     p.drawText(QRect(16, 0, width() - 32, 44), Qt::AlignVCenter, help);
 }
@@ -72,7 +76,7 @@ void AreaPicker::mouseMoveEvent(QMouseEvent *e)
     if (!m_drag)
         return;
     const QRect r = QRect(m_from, e->position().toPoint()).normalized();
-    (m_step == 0 ? m_dialogue : m_speaker) = r;
+    cur() = r;
     update();
 }
 
@@ -84,11 +88,13 @@ void AreaPicker::mouseReleaseEvent(QMouseEvent *e)
     QRect r = QRect(m_from, e->position().toPoint()).normalized();
     if (r.width() < 12 || r.height() < 8) // a click: not a box
         return;
-    (m_step == 0 ? m_dialogue : m_speaker) = r;
-    if (m_step == 0)
-        m_step = 1;
+    cur() = r;
+    if (m_step < 2)
+        ++m_step;
     update();
 }
+
+QRect &AreaPicker::cur() { return m_step == 0 ? m_dialogue : m_step == 1 ? m_speaker : m_output; }
 
 void AreaPicker::keyPressEvent(QKeyEvent *e)
 {
@@ -98,23 +104,24 @@ void AreaPicker::keyPressEvent(QKeyEvent *e)
         close();
         return;
     case Qt::Key_Backspace:
-        m_step = 0;
+        if (m_step > 0)
+            --m_step;
         update();
         return;
     case Qt::Key_S:
-        if (m_step == 1)
-            m_speaker = {};
+        if (m_step >= 1)
+            cur() = {};
         [[fallthrough]];
     case Qt::Key_Return:
     case Qt::Key_Enter:
-        if (m_step == 0 && !m_dialogue.isEmpty()) {
-            m_step = 1;
+        if (m_dialogue.isEmpty())
+            return;
+        if (m_step < 2) {
+            ++m_step;
             update();
             return;
         }
-        if (m_dialogue.isEmpty())
-            return;
-        emit picked(toPixels(m_dialogue), toPixels(m_speaker));
+        emit picked(toPixels(m_dialogue), toPixels(m_speaker), toPixels(m_output));
         close();
         return;
     default:

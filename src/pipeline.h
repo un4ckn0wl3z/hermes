@@ -50,6 +50,9 @@ public:
     void retranslate();                                   // the line on screen again, with the better translator
     void edit(qint64 lineId, const QString &th);          // a person's translation: kept as the best one
     const QVector<Line> &lines() const { return m_lines; } // the history (newest last)
+    // the overlay's test colour over the text area: does the capture see it?
+    void startProbe();
+    bool endProbe(); // true: the capture sees Hermes' own window
 
 signals:
     void showText(const QString &th, const QString &en, const QString &sp, bool final);
@@ -68,7 +71,8 @@ private:
     Line *line(qint64 id);
     void emitLine(const Line &l);
     void cancelJobs();
-    void settle(); // the line being translated is left: what it has is kept, else it's marked skipped
+    void settle(); // the line being translated is left: what it has is kept, else it's dropped
+    void remember(const QString &key, const QSet<quint32> &grams, const QString &en, const QString &sp, const QString &th);
 
     Memory *m_memory;
     QNetworkAccessManager *m_net;
@@ -93,7 +97,15 @@ private:
         QSet<quint32> grams;
         bool active = false;
     } m_cur;
-    QString m_waitKey; // a line read once, waiting for a second read that agrees (when not eager)
+    QString m_waitKey; // a line read once while the picture was moving: a second read must agree
+    int m_empty = 0;   // reads in a row with nothing in them
+    struct Recent {    // lines shown lately: OCR flipping between two reads doesn't start over
+        QString key, en, sp, th;
+        QSet<quint32> grams;
+    };
+    QVector<Recent> m_recent;
+    // the overlay seen by the capture? (checked at start with a test colour)
+    bool m_probing = false, m_probeSeen = false;
     QTimer m_hide;
     QPointer<TranslateJob> m_fastJob, m_refineJob;
 

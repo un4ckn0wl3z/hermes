@@ -284,11 +284,62 @@ private slots:
         Profile pr;
         pr.name = QStringLiteral("Wait Game");
         p.setProfile(pr);
-        QSignalSpy lines(&p, &Pipeline::lineChanged);
-        p.onText(QStringLiteral("Hold on a second."), {}, 1, 10, false); // still changing: waits
-        QCOMPARE(lines.size(), 0);
-        p.onText(QStringLiteral("Hold on a second."), {}, 2, 10, false); // the same again: go
-        QCOMPARE(lines.size(), 1);
+        auto asked = [&ai] { // requests for this line (not the warm-up ones)
+            int n = 0;
+            for (const auto &b : ai.bodies)
+                n += b["messages"].toArray().last().toObject()["content"].toString().contains(QStringLiteral("Hold on"));
+            return n;
+        };
+        p.onText(QStringLiteral("Hold on a second."), {}, 1, 10, true); // still picture, but not eager: waits
+        QTest::qWait(100);
+        QCOMPARE(asked(), 0);
+        p.onText(QStringLiteral("Hold on a second."), {}, 2, 10, true); // the same again: go
+        QTRY_COMPARE_WITH_TIMEOUT(asked(), 1, 3000);
+    }
+
+    // a video behind the text: OCR flips between the whole line and bits of it — nothing flickers
+    void flippingReadsDontFlicker()
+    {
+        QTemporaryDir dir;
+        FakeAi ai;
+        ai.answer = QStringLiteral("ใจเย็นๆ สิ");
+        QNetworkAccessManager net;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        Pipeline p(&m, &net);
+        Settings s;
+        s.fast.kind = "ollama";
+        s.fast.url = QStringLiteral("http://127.0.0.1:%1").arg(ai.port());
+        s.fast.model = "m";
+        p.setSettings(s);
+        Profile pr;
+        pr.name = QStringLiteral("Flip Game");
+        p.setProfile(pr);
+        QSignalSpy shown(&p, &Pipeline::showText), lines(&p, &Pipeline::lineChanged);
+        const QString full = QStringLiteral("Be cool, don't you know."), part = QStringLiteral("Be now.");
+        p.onText(full, {}, 1, 10, false); // moving picture: waits for a second read
+        p.onText(full, {}, 2, 10, false); // agreed: translated
+        QTRY_VERIFY_WITH_TIMEOUT(m.find(full, {}, {}).has_value(), 5000);
+        QTest::qWait(50);
+        const int asked = ai.bodies.size(), rows = lines.size();
+        for (int i = 0; i < 6; ++i) { // flipping: a part read once at a time never takes over
+            p.onText(part, {}, 10 + 2 * i, 10, false);
+            p.onText(full, {}, 11 + 2 * i, 10, false);
+        }
+        QTest::qWait(100);
+        QCOMPARE(ai.bodies.size(), asked);
+        QCOMPARE(lines.size(), rows);
+        for (const auto &call : shown)
+            QVERIFY(!call.at(0).toString().isEmpty()); // never an empty box
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ใจเย็นๆ สิ"));
+        // the line coming back after another one: shown at once, not translated again
+        ai.answer = QStringLiteral("อะไรนะ");
+        p.onText(QStringLiteral("What did you say?"), {}, 40, 10, true);
+        QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("What did you say?"), {}, {}).has_value(), 5000);
+        const int asked2 = ai.bodies.size();
+        p.onText(full, {}, 41, 10, true);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ใจเย็นๆ สิ"));
+        QCOMPARE(ai.bodies.size(), asked2);
     }
 };
 

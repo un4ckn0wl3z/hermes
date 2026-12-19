@@ -67,7 +67,9 @@ private:
     void fillSources();
     bool sourceIsDevice() const;
     QScreen *chosenScreen() const;
-    void pickAreas();
+    void pickAreas(int firstStep);
+    void ensureDevice();
+    void picked(const QRect &d, const QRect &s, const QRect &o);
     void startStop();
     void updateMemoryInfo();
     void addHistoryRow(const Line &l);

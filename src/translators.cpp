@@ -111,9 +111,9 @@ QString Translators::tidy(const QString &answer)
 
 void TranslateJob::cancel()
 {
+    m_finished = true; // first: aborting calls the finished handler, which must not report an error
     if (m_reply)
         m_reply->abort();
-    m_finished = true;
 }
 
 void TranslateJob::finish(const QString &text, const QString &error)

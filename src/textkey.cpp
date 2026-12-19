@@ -158,4 +158,23 @@ double similarity(const QSet<quint32> &a, const QSet<quint32> &b)
     return 2.0 * common / double(a.size() + b.size());
 }
 
+double editRatio(const QString &a, const QString &b)
+{
+    if (a == b)
+        return 1;
+    const qsizetype n = a.size(), m = b.size();
+    if (!n || !m)
+        return 0;
+    QVector<int> prev(m + 1), cur(m + 1);
+    for (qsizetype j = 0; j <= m; ++j)
+        prev[j] = int(j);
+    for (qsizetype i = 1; i <= n; ++i) {
+        cur[0] = int(i);
+        for (qsizetype j = 1; j <= m; ++j)
+            cur[j] = std::min({prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] == b[j - 1] ? 0 : 1)});
+        std::swap(prev, cur);
+    }
+    return 1.0 - double(prev[m]) / double(std::max(n, m));
+}
+
 } // namespace textkey

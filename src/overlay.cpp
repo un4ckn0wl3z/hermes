@@ -184,11 +184,35 @@ void Overlay::setLook(const SubtitleLook &look, const QString &place)
     update();
 }
 
-void Overlay::setArea(QScreen *screen, const QRect &area)
+void Overlay::setArea(QScreen *screen, const QRect &area, const QRect &output)
 {
     m_screen = screen;
     m_area = area;
+    m_output = output;
     place();
+}
+
+void Overlay::setSeenByCapture(bool seen)
+{
+    m_seen = seen;
+    place();
+}
+
+void Overlay::probe(bool on)
+{
+    m_probe = on;
+    if (on && m_screen && !m_area.isEmpty()) {
+        const double dpr = m_screen->devicePixelRatio();
+        const QRect sg = m_screen->geometry();
+        setGeometry(sg.x() + int(m_area.x() / dpr), sg.y() + int(m_area.y() / dpr), int(m_area.width() / dpr), int(m_area.height() / dpr));
+        show();
+        update();
+    } else if (!on) {
+        if (m_has && m_userOn)
+            place();
+        else
+            hide();
+    }
 }
 
 void Overlay::setEnabledByUser(bool on)
@@ -202,24 +226,57 @@ void Overlay::setEnabledByUser(bool on)
 
 void Overlay::place()
 {
-    if (!m_screen || m_area.isEmpty())
+    if (!m_screen || m_area.isEmpty() || m_probe)
         return;
     const double dpr = m_screen->devicePixelRatio();
     const QRect sg = m_screen->geometry();
-    QRect a(sg.x() + int(m_area.x() / dpr), sg.y() + int(m_area.y() / dpr), int(m_area.width() / dpr), int(m_area.height() / dpr));
-    const int w = std::min(sg.width(), std::max(a.width(), std::min(sg.width() * 2 / 3, 900)));
-    const int h = std::max(SubtitlePainter::height(m_look, w, m_th.isEmpty() ? QStringLiteral("ก") : m_th, m_en, m_sp),
-                           m_place == QStringLiteral("cover") ? a.height() : 0);
+    auto logical = [&](const QRect &r) {
+        return QRect(sg.x() + int(r.x() / dpr), sg.y() + int(r.y() / dpr), int(r.width() / dpr), int(r.height() / dpr));
+    };
+    const QRect a = logical(m_area);
+    QString mode = m_place;
+    if (mode == QStringLiteral("custom") && m_output.isEmpty())
+        mode = QStringLiteral("below");
+    const QRect out = mode == QStringLiteral("custom") ? logical(m_output) : QRect();
+    const int w = mode == QStringLiteral("custom") ? std::max(200, out.width())
+                                                  : std::min(sg.width(), std::max(a.width(), std::min(sg.width() * 2 / 3, 900)));
+    // the box: at least two lines tall, and it only grows while a line is up (no jumping as words come)
+    const int two = SubtitlePainter::height(m_look, w, QStringLiteral("ก\u2028ก"), {}, m_sp);
+    const int need = SubtitlePainter::height(m_look, w, m_th.isEmpty() ? QStringLiteral("ก") : m_th, m_en, m_sp);
+    m_minH = std::max({m_minH, need, two});
+    int h = m_minH;
+    if (mode == QStringLiteral("cover"))
+        h = std::max(h, a.height());
+    if (mode == QStringLiteral("custom"))
+        h = std::max(h, out.height());
+    // where: below / above flip when there's no room (never over the area being read, unless asked to cover it)
     int x = a.center().x() - w / 2, y;
-    if (m_place == QStringLiteral("cover"))
+    if (mode == QStringLiteral("custom")) {
+        x = out.x();
+        y = out.y();
+    } else if (mode == QStringLiteral("cover")) {
         y = a.center().y() - h / 2;
-    else if (m_place == QStringLiteral("above"))
-        y = a.top() - h - 6;
-    else
-        y = a.bottom() + 6;
-    x = std::clamp(x, sg.left(), sg.right() - w);
-    y = std::clamp(y, sg.top(), sg.bottom() - h);
-    setGeometry(x, y, w, h);
+    } else {
+        const bool roomBelow = a.bottom() + 6 + h <= sg.bottom(), roomAbove = a.top() - 6 - h >= sg.top();
+        const bool above = mode == QStringLiteral("above") ? (roomAbove || !roomBelow) : (!roomBelow && roomAbove);
+        y = above ? a.top() - h - 6 : a.bottom() + 6;
+    }
+    x = std::clamp(x, sg.left(), std::max(sg.left(), sg.right() - w));
+    y = std::clamp(y, sg.top(), std::max(sg.top(), sg.bottom() - h));
+    QRect g(x, y, w, h);
+    // the capture sees this window: if it would cover the text being read, it moves off it
+    if (m_seen && g.intersects(a)) {
+        const int above = a.top() - h - 6, below = a.bottom() + 6;
+        if (above >= sg.top())
+            g.moveTop(above);
+        else if (below + h <= sg.bottom())
+            g.moveTop(below);
+        else // no room either side: the side with more of it, narrowed into the space left
+            g = a.top() - sg.top() > sg.bottom() - a.bottom() ? QRect(x, sg.top(), w, a.top() - sg.top() - 2)
+                                                              : QRect(x, a.bottom() + 2, w, sg.bottom() - a.bottom() - 2);
+    }
+    if (g != geometry())
+        setGeometry(g);
 }
 
 void Overlay::showText(const QString &th, const QString &en, const QString &sp, bool final)
@@ -238,14 +295,20 @@ void Overlay::showText(const QString &th, const QString &en, const QString &sp, 
 void Overlay::hideText()
 {
     m_has = false;
-    hide();
+    m_minH = 0;
+    if (!m_probe)
+        hide();
 }
 
 void Overlay::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
+    if (m_probe) {
+        p.fillRect(rect(), QColor(255, 0, 255));
+        return;
+    }
     SubtitleLook look = m_look;
-    if (m_place == QStringLiteral("cover")) { // the original hidden under it
+    if (m_place == QStringLiteral("cover") && !m_seen) { // the original hidden under it
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(Qt::NoPen);
         p.setBrush(QColor(0, 0, 0, std::max(look.bgOpacity, 92) * 255 / 100));

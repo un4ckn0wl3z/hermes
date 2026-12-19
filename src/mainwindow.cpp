@@ -107,7 +107,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
             m_pipe->retranslate();
             break;
         case kPick:
-            pickAreas();
+            pickAreas(0);
             break;
         case kStartStop:
             startStop();
@@ -185,6 +185,8 @@ QWidget *MainWindow::buildPlay()
 
     auto *brow = new QHBoxLayout;
     m_pick = new QPushButton(QStringLiteral("เลือกพื้นที่ซับ  (Ctrl+Alt+A)"));
+    auto *pickOut = new QPushButton(QStringLiteral("เลือกที่วางคำแปล"));
+    pickOut->setMinimumHeight(40);
     m_start = new QPushButton(QStringLiteral("เริ่มแปล  (Ctrl+Alt+S)"));
     m_start->setMinimumHeight(40);
     m_pick->setMinimumHeight(40);
@@ -195,6 +197,7 @@ QWidget *MainWindow::buildPlay()
     m_overlayOn = new QCheckBox(QStringLiteral("แสดงคำแปล  (Ctrl+Alt+T)"));
     m_overlayOn->setChecked(true);
     brow->addWidget(m_pick);
+    brow->addWidget(pickOut);
     brow->addWidget(m_start, 1);
     brow->addWidget(m_overlayOn);
     v->addLayout(brow);
@@ -275,7 +278,8 @@ QWidget *MainWindow::buildPlay()
             saveProfileSoon();
         }
     });
-    connect(m_pick, &QPushButton::clicked, this, &MainWindow::pickAreas);
+    connect(m_pick, &QPushButton::clicked, this, [this] { pickAreas(0); });
+    connect(pickOut, &QPushButton::clicked, this, [this] { pickAreas(2); });
     connect(m_start, &QPushButton::clicked, this, &MainWindow::startStop);
     connect(m_overlayOn, &QCheckBox::toggled, this, [this](bool on) { m_overlay->setEnabledByUser(on); });
     return w;
@@ -312,19 +316,42 @@ QScreen *MainWindow::chosenScreen() const
 
 static QString rectText(const QRect &r) { return QStringLiteral("%1×%2 ที่ (%3, %4)").arg(r.width()).arg(r.height()).arg(r.x()).arg(r.y()); }
 
-void MainWindow::pickAreas()
+void MainWindow::ensureDevice()
 {
+    if (m_device)
+        return;
+    m_device = new DeviceWindow;
+    connect(m_device, &DeviceWindow::picked, this, &MainWindow::picked);
+}
+
+void MainWindow::picked(const QRect &d, const QRect &s, const QRect &o)
+{
+    if (!d.isEmpty()) {
+        m_profile.dialogue = d;
+        m_profile.speaker = s;
+    }
+    m_profile.output = o;
+    // a box for the translation chosen: it goes there
+    if (!o.isEmpty() && m_set.place != QStringLiteral("custom")) {
+        m_set.place = QStringLiteral("custom");
+        settingsToUi();
+        applySettings();
+    } else if (o.isEmpty() && m_set.place == QStringLiteral("custom")) {
+        m_set.place = QStringLiteral("below");
+        settingsToUi();
+        applySettings();
+    }
+    profileToUi();
+    saveProfileSoon();
+}
+
+void MainWindow::pickAreas(int firstStep)
+{
+    if (firstStep > 0 && m_profile.dialogue.isEmpty())
+        firstStep = 0; // the original's area first
     if (sourceIsDevice()) {
         const QByteArray id = QByteArray::fromBase64(m_sources->currentData().toString().mid(7).toLatin1());
-        if (!m_device) {
-            m_device = new DeviceWindow;
-            connect(m_device, &DeviceWindow::picked, this, [this](const QRect &d, const QRect &s) {
-                m_profile.dialogue = d;
-                m_profile.speaker = s;
-                profileToUi();
-                saveProfileSoon();
-            });
-        }
+        ensureDevice();
         if (!m_device->isVisible()) {
             QString why;
             if (!m_device->open(id, m_sound->isChecked(), &why)) {
@@ -335,20 +362,17 @@ void MainWindow::pickAreas()
         m_device->setLook(SubtitleLook::from(m_set), m_set.place);
         m_device->raise();
         m_device->activateWindow();
-        m_device->startPicking();
+        m_device->startPicking(firstStep);
         return;
     }
     QScreen *s = chosenScreen();
     const bool wasVisible = isVisible();
     hide();
     m_overlay->hide();
-    QTimer::singleShot(250, this, [this, s, wasVisible] { // this window out of the picture first
-        auto *p = new AreaPicker(s, m_profile.dialogue, m_profile.speaker);
-        connect(p, &AreaPicker::picked, this, [this, wasVisible](const QRect &d, const QRect &sp) {
-            m_profile.dialogue = d;
-            m_profile.speaker = sp;
-            profileToUi();
-            saveProfileSoon();
+    QTimer::singleShot(250, this, [this, s, wasVisible, firstStep] { // this window out of the picture first
+        auto *p = new AreaPicker(s, m_profile.dialogue, m_profile.speaker, m_profile.output, firstStep);
+        connect(p, &AreaPicker::picked, this, [this, wasVisible](const QRect &d, const QRect &sp, const QRect &o) {
+            picked(d, sp, o);
             if (wasVisible)
                 show();
         });
@@ -379,20 +403,13 @@ void MainWindow::startStop()
     delete m_source;
     m_source = nullptr;
     if (sourceIsDevice()) {
-        if (!m_device) {
-            m_device = new DeviceWindow;
-            connect(m_device, &DeviceWindow::picked, this, [this](const QRect &d, const QRect &s) {
-                m_profile.dialogue = d;
-                m_profile.speaker = s;
-                profileToUi();
-                saveProfileSoon();
-            });
-        }
+        ensureDevice();
         m_device->setLook(SubtitleLook::from(m_set), m_set.place);
+        m_device->setOutput(m_profile.output);
         m_source = new DeviceSource(m_device, QByteArray::fromBase64(m_sources->currentData().toString().mid(7).toLatin1()), m_sound->isChecked(), this);
     } else {
         m_source = makeScreenSource(chosenScreen()->name(), this);
-        m_overlay->setArea(chosenScreen(), m_profile.dialogue);
+        m_overlay->setArea(chosenScreen(), m_profile.dialogue, m_profile.output);
     }
     QString why;
     if (!m_pipe->start(m_source, &why)) {
@@ -402,6 +419,19 @@ void MainWindow::startStop()
         return;
     }
     m_start->setText(QStringLiteral("หยุด  (Ctrl+Alt+S)"));
+    if (!sourceIsDevice()) {
+        // does the capture see Hermes' own window? (Windows normally hides it) — a short test colour over the area
+        m_pipe->startProbe();
+        m_overlay->probe(true);
+        QTimer::singleShot(450, this, [this] {
+            const bool seen = m_pipe->endProbe();
+            m_overlay->probe(false);
+            m_overlay->setSeenByCapture(seen);
+            qInfo("overlay: %s", seen ? "seen by the screen capture — kept off the area being read" : "hidden from the screen capture");
+            if (seen)
+                m_status->setText(QStringLiteral("Windows ไม่ซ่อนหน้าต่างคำแปลจากการจับภาพ — คำแปลจะไม่วางทับพื้นที่ที่อ่าน (โหมด \"ทับซับเดิม\" ใช้ไม่ได้)"));
+        });
+    }
 }
 
 // ------------------------------------------------------------------ game
@@ -807,6 +837,7 @@ QWidget *MainWindow::buildLook()
     m_place->addItem(QStringLiteral("ใต้ซับเดิม"), QStringLiteral("below"));
     m_place->addItem(QStringLiteral("เหนือซับเดิม"), QStringLiteral("above"));
     m_place->addItem(QStringLiteral("ทับซับเดิม (บังของเดิม)"), QStringLiteral("cover"));
+    m_place->addItem(QStringLiteral("ที่ที่เลือกเอง (ต่อเกม — ปุ่ม \"เลือกที่วางคำแปล\")"), QStringLiteral("custom"));
     m_showEn = new QCheckBox(QStringLiteral("แสดงภาษาอังกฤษที่อ่านได้ด้วย (ตัวเล็ก)"));
     f->addRow(QStringLiteral("ฟอนต์"), m_font);
     f->addRow(QStringLiteral("ขนาด"), m_fontPx);
@@ -962,7 +993,7 @@ void MainWindow::switchProfile(const QString &slug)
     m_pipe->setProfile(m_profile);
     updateMemoryInfo();
     if (m_pipe->running() && !sourceIsDevice())
-        m_overlay->setArea(chosenScreen(), m_profile.dialogue);
+        m_overlay->setArea(chosenScreen(), m_profile.dialogue, m_profile.output);
 }
 
 void MainWindow::profileToUi()
@@ -991,16 +1022,20 @@ void MainWindow::profileToUi()
         m_gloss->setItem(r, 1, new QTableWidgetItem(g.second));
     }
     m_areasInfo->setText(m_profile.dialogue.isEmpty() ? QStringLiteral("ยังไม่ได้เลือกพื้นที่ซับ — กด \"เลือกพื้นที่ซับ\"")
-                                                      : QStringLiteral("พื้นที่ซับ: %1%2")
+                                                      : QStringLiteral("พื้นที่ซับ: %1%2%3")
                                                             .arg(rectText(m_profile.dialogue))
-                                                            .arg(m_profile.speaker.isEmpty() ? QString() : QStringLiteral(" · ชื่อคนพูด: ") + rectText(m_profile.speaker)));
+                                                            .arg(m_profile.speaker.isEmpty() ? QString() : QStringLiteral(" · ชื่อคนพูด: ") + rectText(m_profile.speaker))
+                                                            .arg(m_profile.output.isEmpty() ? QStringLiteral(" · คำแปล: วางอัตโนมัติ")
+                                                                                            : QStringLiteral(" · คำแปล: ") + rectText(m_profile.output)));
     m_loading = false;
     if (m_pipe->running())
         m_pipe->setProfile(m_profile);
-    if (m_device)
+    if (m_device) {
         m_device->setAreas({m_profile.dialogue, m_profile.speaker});
+        m_device->setOutput(m_profile.output);
+    }
     if (m_pipe->running() && !sourceIsDevice())
-        m_overlay->setArea(chosenScreen(), m_profile.dialogue);
+        m_overlay->setArea(chosenScreen(), m_profile.dialogue, m_profile.output);
 }
 
 static QString cell(QTableWidget *t, int r, int c) { return t->item(r, c) ? t->item(r, c)->text().trimmed() : QString(); }

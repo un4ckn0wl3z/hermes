@@ -32,8 +32,12 @@ class Overlay : public QWidget {
 public:
     explicit Overlay(QWidget *parent = nullptr);
     void setLook(const SubtitleLook &look, const QString &place);
-    // the original's area: a screen's pixels from its top-left
-    void setArea(QScreen *screen, const QRect &area);
+    // the original's area and (place "custom") where the translation goes: a screen's pixels from its top-left
+    void setArea(QScreen *screen, const QRect &area, const QRect &output = {});
+    // the capture sees this window (Windows didn't hide it): never over the area that's read
+    void setSeenByCapture(bool seen);
+    // a test colour over the area, to find out whether the capture sees this window
+    void probe(bool on);
     void setEnabledByUser(bool on); // the hotkey: shown or not
     bool enabledByUser() const { return m_userOn; }
 
@@ -51,7 +55,9 @@ private:
     SubtitleLook m_look;
     QString m_place = QStringLiteral("below");
     QPointer<QScreen> m_screen;
-    QRect m_area;
+    QRect m_area, m_output;
+    bool m_seen = false, m_probe = false;
+    int m_minH = 0; // grows while a line is up, so the box doesn't jump as words come
     QString m_th, m_en, m_sp;
     bool m_final = true, m_userOn = true, m_has = false;
     QTimer m_topmost;
