@@ -118,6 +118,15 @@ void Settings::load()
     showEnglish = s.value("showEnglish", d.showEnglish).toBool();
     packsUrl = s.value("packsUrl", d.packsUrl).toString();
     lastProfile = s.value("lastProfile").toString();
+    igdbId = s.value("igdbId").toString();
+    igdbSecret = s.value("igdbSecret").toString();
+    // 0.1.2: reading sooner (the old defaults, if they were never changed, move to the new ones)
+    if (s.value("ver", 1).toInt() < 2) {
+        if (stableMs == 90)
+            stableMs = d.stableMs;
+        if (maxWaitMs == 250)
+            maxWaitMs = d.maxWaitMs;
+    }
 }
 
 void Settings::save() const
@@ -142,6 +151,9 @@ void Settings::save() const
     s.setValue("showEnglish", showEnglish);
     s.setValue("packsUrl", packsUrl);
     s.setValue("lastProfile", lastProfile);
+    s.setValue("igdbId", igdbId);
+    s.setValue("igdbSecret", igdbSecret);
+    s.setValue("ver", 2);
     s.sync();
 }
 

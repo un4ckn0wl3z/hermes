@@ -121,6 +121,7 @@ void Pipeline::stop()
         m_source = nullptr;
     }
     cancelJobs();
+    dropSpec();
     m_hide.stop();
     if (m_cur.active)
         emit hideText();
@@ -227,8 +228,10 @@ void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, d
     m_hide.stop();
     const textkey::Key k = textkey::key(en, m_profile.ctx.player);
     const QSet<quint32> grams = textkey::trigrams(k.exact);
-    if (m_cur.active && alike(k.exact, grams, m_cur.key, m_cur.grams))
-        return; // the same line (OCR read it a little differently)
+    if (m_cur.active && alike(k.exact, grams, m_cur.key, m_cur.grams)) {
+        dropSpec(); // a passing misread being guessed at: not needed
+        return;     // the same line (OCR read it a little differently)
+    }
     // a line shown a moment ago (OCR flipping between reads, or the line came back): shown again as it was
     for (qsizetype i = m_recent.size() - 1; i >= 0; --i) {
         const Recent &r = m_recent[i];
@@ -236,15 +239,32 @@ void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, d
             continue;
         settle();
         cancelJobs();
+        dropSpec();
         m_cur = {m_cur.id, r.key, r.en, r.sp, r.grams, true};
         m_waitKey.clear();
         emit showText(r.th, r.en, r.sp, true);
         return;
     }
+    // from memory: at once, even on a first read (a known line is no misread)
+    if (m_set.useMemory)
+        if (auto hit = m_memory->find(en, sp, m_profile.ctx.player, m_set.fuzzyMin)) {
+            settle();
+            cancelJobs();
+            dropSpec();
+            m_waitKey.clear();
+            m_cur = {0, k.exact, en, sp, grams, true};
+            m_memory->used(en, sp, m_profile.ctx.player);
+            present(en, sp, hit->th, QStringLiteral("memory: ") + hit->kind, ocrMs);
+            return;
+        }
     // a read while the picture moves (video behind the text): only once a second read agrees
     const bool confirmed = !m_waitKey.isEmpty() && alike(k.exact, grams, m_waitKey, textkey::trigrams(m_waitKey));
     if (!stable && !confirmed) {
         m_waitKey = k.exact;
+        // translated already, unseen: if the next read agrees it's (nearly) ready — only with Ollama
+        // (a paid API would be charged for misreads)
+        if (m_set.eager && m_set.fast.kind == QStringLiteral("ollama"))
+            speculate(en, sp, k.exact, grams, ocrMs);
         return;
     }
     // not eager: even a still picture needs a second read that agrees (fewer tokens)
@@ -253,16 +273,8 @@ void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, d
         return;
     }
     m_waitKey.clear();
-    // a new line: from memory if it's there
-    if (m_set.useMemory)
-        if (auto hit = m_memory->find(en, sp, m_profile.ctx.player, m_set.fuzzyMin)) {
-            settle();
-            cancelJobs();
-            m_cur = {0, k.exact, en, sp, grams, true};
-            m_memory->used(en, sp, m_profile.ctx.player);
-            present(en, sp, hit->th, QStringLiteral("memory: ") + hit->kind, ocrMs);
-            return;
-        }
+    if (adoptSpec(k.exact, grams))
+        return;
     settle();
     m_cur = {0, k.exact, en, sp, grams, true};
     translate(en, sp, ocrMs, false);
@@ -339,9 +351,8 @@ void Pipeline::present(const QString &en, const QString &sp, const QString &th, 
     emitLine(l);
 }
 
-void Pipeline::translate(const QString &en, const QString &sp, double ocrMs, bool refineOnly)
+qint64 Pipeline::newLine(const QString &en, const QString &sp, double ocrMs)
 {
-    cancelJobs();
     Line l;
     l.id = m_nextId++;
     l.src = en;
@@ -349,70 +360,163 @@ void Pipeline::translate(const QString &en, const QString &sp, double ocrMs, boo
     l.ocrMs = ocrMs;
     l.at = QDateTime::currentMSecsSinceEpoch();
     l.kind = QStringLiteral("translating");
-    m_cur.id = l.id;
-    m_lines.append(l); // shown in the history once words come
+    m_lines.append(l); // shown in the history once it's done
+    if (m_lines.size() > 2000)
+        m_lines.remove(0, 500);
+    return l.id;
+}
+
+void Pipeline::translate(const QString &en, const QString &sp, double ocrMs, bool refineOnly)
+{
+    cancelJobs();
+    const qint64 id = newLine(en, sp, ocrMs);
+    m_cur.id = id;
     const TranslateRequest req = request(en, sp);
-    const qint64 id = l.id;
     const bool haveRefine = m_set.refine.valid();
-    const TranslatorConfig &fastCfg = refineOnly && haveRefine ? m_set.refine : m_set.fast;
-    if (!fastCfg.valid()) {
+    const TranslatorConfig &cfg = refineOnly && haveRefine ? m_set.refine : m_set.fast;
+    if (!cfg.valid()) {
         emit status(tr("No translator set up (Translators tab)."));
         return;
     }
-    auto *fast = Translators::start(fastCfg, req, m_net, this);
-    m_fastJob = fast;
-    const QString fastBy = fastCfg.label();
+    m_fastJob = startFast(id, cfg, req, refineOnly);
+    if (haveRefine && !refineOnly)
+        m_refineJob = startRefine(id, req);
+}
+
+TranslateJob *Pipeline::startFast(qint64 id, const TranslatorConfig &cfg, const TranslateRequest &req, bool refineOnly)
+{
+    auto *fast = Translators::start(cfg, req, m_net, this);
+    const QString by = cfg.label();
     connect(fast, &TranslateJob::partial, this, [this, id](const QString &t) {
-        if (id == m_cur.id && m_cur.active)
+        Line *l = line(id);
+        if (!l)
+            return;
+        l->partial = t;
+        if (!l->spec && id == m_cur.id && m_cur.active)
             emit showText(t, m_cur.en, m_cur.sp, false);
     });
-    connect(fast, &TranslateJob::done, this, [this, id, fast, fastBy, haveRefine, refineOnly](const QString &t, const QString &err) {
-        Line *l = line(id);
+    connect(fast, &TranslateJob::done, this, [this, id, fast, by, refineOnly](const QString &t, const QString &err) {
         fast->deleteLater();
+        Line *l = line(id);
         if (!l || l->final)
             return; // the better one came first
         l->firstMs = fast->firstMs();
         l->doneMs = double(QDateTime::currentMSecsSinceEpoch() - l->at);
-        if (!err.isEmpty() || t.isEmpty()) {
-            emit status(fastBy + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
-            if (!m_refineJob) {
-                l->kind = QStringLiteral("error");
-                emitLine(*l);
-            }
+        if (l->spec) { // still a guess: kept for when (if) the next read agrees
+            l->fastDone = true;
+            l->fastText = t;
+            l->fastErr = err;
+            l->by = by;
             return;
         }
-        const bool refining = haveRefine && !refineOnly && m_refineJob;
-        if (id == m_cur.id && m_cur.active)
-            emit showText(t, m_cur.en, m_cur.sp, !refining);
-        if (refining) { // shown now; the better one replaces it (and is the one kept)
-            l->th = t;
-            l->by = fastBy;
-            l->kind = QStringLiteral("translated");
-            emitLine(*l);
-            return;
-        }
-        commit(*l, t, fastBy, refineOnly ? QStringLiteral("refined") : QStringLiteral("translated"));
+        fastFinished(*l, t, err, by, refineOnly);
     });
-    if (haveRefine && !refineOnly) {
-        auto *ref = Translators::start(m_set.refine, req, m_net, this);
-        m_refineJob = ref;
-        const QString refBy = m_set.refine.label();
-        connect(ref, &TranslateJob::done, this, [this, id, ref, refBy](const QString &t, const QString &err) {
-            Line *l = line(id);
-            ref->deleteLater();
-            if (!l || l->kind == QStringLiteral("edited"))
-                return;
-            if (!err.isEmpty() || t.isEmpty()) {
-                emit status(refBy + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
-                if (!l->th.isEmpty())
-                    commit(*l, l->th, l->by, QStringLiteral("translated"));
-                return;
-            }
-            if (id == m_cur.id && m_cur.active)
-                emit showText(t, m_cur.en, m_cur.sp, true);
-            commit(*l, t, refBy, QStringLiteral("refined"));
-        });
+    return fast;
+}
+
+void Pipeline::fastFinished(Line &l, const QString &t, const QString &err, const QString &by, bool refineOnly)
+{
+    const qint64 id = l.id;
+    if (!err.isEmpty() || t.isEmpty()) {
+        emit status(by + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
+        if (!m_refineJob) {
+            l.kind = QStringLiteral("error");
+            emitLine(l);
+        }
+        return;
     }
+    const bool refining = m_set.refine.valid() && !refineOnly && m_refineJob;
+    if (id == m_cur.id && m_cur.active)
+        emit showText(t, m_cur.en, m_cur.sp, !refining);
+    if (refining) { // shown now; the better one replaces it (and is the one kept)
+        l.th = t;
+        l.by = by;
+        l.kind = QStringLiteral("translated");
+        emitLine(l);
+        return;
+    }
+    commit(l, t, by, refineOnly ? QStringLiteral("refined") : QStringLiteral("translated"));
+}
+
+TranslateJob *Pipeline::startRefine(qint64 id, const TranslateRequest &req)
+{
+    auto *ref = Translators::start(m_set.refine, req, m_net, this);
+    const QString refBy = m_set.refine.label();
+    connect(ref, &TranslateJob::done, this, [this, id, ref, refBy](const QString &t, const QString &err) {
+        Line *l = line(id);
+        ref->deleteLater();
+        if (!l || l->kind == QStringLiteral("edited"))
+            return;
+        if (!err.isEmpty() || t.isEmpty()) {
+            emit status(refBy + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
+            if (!l->th.isEmpty())
+                commit(*l, l->th, l->by, QStringLiteral("translated"));
+            return;
+        }
+        if (id == m_cur.id && m_cur.active)
+            emit showText(t, m_cur.en, m_cur.sp, true);
+        commit(*l, t, refBy, QStringLiteral("refined"));
+    });
+    return ref;
+}
+
+void Pipeline::speculate(const QString &en, const QString &sp, const QString &key, const QSet<quint32> &grams, double ocrMs)
+{
+    if (m_spec.id && m_spec.key == key)
+        return; // already on it
+    dropSpec();
+    if (!m_set.fast.valid())
+        return;
+    const qint64 id = newLine(en, sp, ocrMs);
+    line(id)->spec = true;
+    m_spec = {id, key, grams};
+    m_specJob = startFast(id, m_set.fast, request(en, sp), false);
+}
+
+void Pipeline::dropSpec()
+{
+    if (m_specJob) {
+        m_specJob->cancel();
+        m_specJob->deleteLater();
+        m_specJob = nullptr;
+    }
+    if (m_spec.id) {
+        const qint64 id = m_spec.id;
+        m_lines.erase(std::remove_if(m_lines.begin(), m_lines.end(), [id](const Line &x) { return x.id == id; }), m_lines.end());
+    }
+    m_spec = {};
+}
+
+bool Pipeline::adoptSpec(const QString &key, const QSet<quint32> &grams)
+{
+    if (!m_spec.id)
+        return false;
+    if (!alike(key, grams, m_spec.key, m_spec.grams)) {
+        dropSpec();
+        return false;
+    }
+    settle();
+    cancelJobs();
+    Line *l = line(m_spec.id);
+    if (!l) {
+        m_spec = {};
+        return false;
+    }
+    l->spec = false;
+    const qint64 id = l->id;
+    m_cur = {id, m_spec.key, l->src, l->sp, m_spec.grams, true};
+    m_fastJob = m_specJob;
+    m_specJob = nullptr;
+    const TranslateRequest req = request(l->src, l->sp);
+    m_spec = {};
+    if (m_set.refine.valid())
+        m_refineJob = startRefine(id, req);
+    l = line(id);
+    if (l->fastDone)
+        fastFinished(*l, l->fastText, l->fastErr, l->by, false); // it was done before the second read: shown at once
+    else if (!l->partial.isEmpty())
+        emit showText(l->partial, l->src, l->sp, false);
+    return true;
 }
 
 void Pipeline::commit(Line &l, const QString &th, const QString &by, const QString &kind)

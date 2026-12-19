@@ -10,6 +10,7 @@
 class DeviceWindow;
 class FrameSource;
 class Hotkeys;
+class Igdb;
 class Memory;
 class Overlay;
 class QCheckBox;
@@ -75,6 +76,10 @@ private:
     void addHistoryRow(const Line &l);
     void registerHotkeys();
     void checkForeground();
+    void igdbSearch();
+    void aiFill();
+    bool igdbKeysDialog();
+    void applyFound(const QString &summary, const QList<Character> &chars, const QList<QPair<QString, QString>> &gloss, const QHash<QString, QString> &thai);
 
     Memory *m_memory;
     QNetworkAccessManager *m_net;
@@ -98,7 +103,9 @@ private:
     QLineEdit *m_player, *m_exes;
     QPlainTextEdit *m_summary, *m_notes;
     QTableWidget *m_chars, *m_gloss;
-    QLabel *m_memInfo;
+    QLabel *m_memInfo, *m_infoStatus;
+    QPushButton *m_igdbBtn, *m_aiBtn;
+    Igdb *m_igdb;
     // translators
     TrUi m_fastUi{}, m_refineUi{};
     QCheckBox *m_eager, *m_useMemory;

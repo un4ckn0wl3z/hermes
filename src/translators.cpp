@@ -228,11 +228,16 @@ static void startOllama(TranslateJob *job, const TranslatorConfig &c, const Tran
         if (job->m_buf.startsWith('!'))
             err = QString::fromUtf8(job->m_buf.mid(1));
         else if (rep->error() != QNetworkReply::NoError) {
-            const QJsonObject o = QJsonDocument::fromJson(rest).object();
+            // Ollama's own words (what's left unread, without a newline), not just "Internal Server Error"
+            const QJsonObject o = QJsonDocument::fromJson((job->m_buf + rest).trimmed()).object();
             err = o.contains("error") ? o.value("error").toString() : rep->errorString();
+            const int code = rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            if (code)
+                err = QStringLiteral("Ollama %1: %2").arg(code).arg(err);
         }
-        // a model that can't be told "don't think": asked again without it
-        if (!err.isEmpty() && noThink && err.contains(QStringLiteral("think"), Qt::CaseInsensitive) && job->m_retries++ == 0) {
+        qWarning("ollama (%s): %s", qPrintable(c.model), qPrintable(err.isEmpty() ? QStringLiteral("ok") : err));
+        // a model that can't be told "don't think" (or Ollama that doesn't know the word): asked again without it
+        if (!err.isEmpty() && noThink && job->m_text.isEmpty() && job->m_retries++ == 0) {
             job->m_buf.clear();
             job->m_text.clear();
             startOllama(job, c, r, net, false);
@@ -355,4 +360,54 @@ void Translators::warm(const TranslatorConfig &c, const TranslateRequest &r, QNe
     QJsonObject body{{"model", c.model}, {"messages", chatMessages(w)}, {"stream", false}, {"keep_alive", "30m"}, {"options", opts}};
     QNetworkReply *rep = net->post(jsonRequest(u), QJsonDocument(body).toJson(QJsonDocument::Compact));
     QObject::connect(rep, &QNetworkReply::finished, rep, &QObject::deleteLater);
+}
+
+TranslateJob *Translators::ask(const TranslatorConfig &c, const QString &system, const QString &user, QNetworkAccessManager *net, QObject *parent)
+{
+    // one answer, not streamed (JSON asked for): used to fill in a game's details
+    auto *job = new TranslateJob;
+    job->setParent(parent);
+    job->m_started = QDateTime::currentMSecsSinceEpoch();
+    const QJsonArray msgs{QJsonObject{{"role", "system"}, {"content", system}}, QJsonObject{{"role", "user"}, {"content", user}}};
+    QNetworkReply *rep = nullptr;
+    if (c.kind == "ollama") {
+        QJsonObject opts{{"temperature", 0.2}, {"num_predict", 4000}};
+        if (c.numCtx > 0)
+            opts["num_ctx"] = c.numCtx;
+        const QJsonObject body{{"model", c.model}, {"messages", msgs}, {"stream", false}, {"format", "json"}, {"keep_alive", "30m"}, {"options", opts}};
+        QNetworkRequest q = jsonRequest(QUrl(base(c.url, QStringLiteral("http://127.0.0.1:11434")) + QStringLiteral("/api/chat")));
+        q.setTransferTimeout(300000);
+        rep = net->post(q, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    } else if (c.kind == "openai") {
+        QNetworkRequest q = jsonRequest(QUrl(base(c.url, QStringLiteral("https://api.openai.com/v1")) + QStringLiteral("/chat/completions")));
+        q.setTransferTimeout(300000);
+        if (!c.key.isEmpty())
+            q.setRawHeader("Authorization", "Bearer " + c.key.toUtf8());
+        const QJsonObject body{{"model", c.model}, {"messages", msgs}, {"temperature", 0.2}};
+        rep = net->post(q, QJsonDocument(body).toJson(QJsonDocument::Compact));
+    } else {
+        QMetaObject::invokeMethod(job, [job] { job->finish({}, QStringLiteral("this needs an AI (Ollama or an OpenAI-compatible API), not DeepL")); }, Qt::QueuedConnection);
+        return job;
+    }
+    job->m_reply = rep;
+    const bool ollama = c.kind == "ollama";
+    QObject::connect(rep, &QNetworkReply::finished, job, [job, rep, ollama] {
+        rep->deleteLater();
+        if (job->m_finished)
+            return;
+        const QJsonObject o = QJsonDocument::fromJson(rep->readAll()).object();
+        if (rep->error() != QNetworkReply::NoError) {
+            QString m = ollama ? o.value("error").toString() : o.value("error").toObject().value("message").toString();
+            job->finish({}, m.isEmpty() ? rep->errorString() : m);
+            return;
+        }
+        QString text = ollama ? o.value("message").toObject().value("content").toString()
+                              : o.value("choices").toArray().first().toObject().value("message").toObject().value("content").toString();
+        static const QRegularExpression think(QStringLiteral("<think>.*?</think>"), QRegularExpression::DotMatchesEverythingOption);
+        text.remove(think);
+        job->m_firstMs = double(QDateTime::currentMSecsSinceEpoch() - job->m_started);
+        job->m_finished = true;
+        emit job->done(text.trimmed(), {}); // not tidied: it's JSON
+    });
+    return job;
 }

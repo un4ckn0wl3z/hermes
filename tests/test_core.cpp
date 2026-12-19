@@ -1,5 +1,6 @@
 // The parts that don't need Windows: keys, memory, packs, translators (against a fake server), the
 // pipeline from read text to shown Thai.
+#include "gameinfo.h"
 #include "memory.h"
 #include "pipeline.h"
 #include "textkey.h"
@@ -218,6 +219,27 @@ private slots:
         delete job;
     }
 
+    void aiGameInfo()
+    {
+        AiGameInfo info;
+        QString why;
+        QVERIFY(readAiGameInfo(QStringLiteral("Here you go:\n```json\n{\"known\":true,\"summary\":\"A story.\",\"characters\":[{\"name\":\"Mira\","
+                                              "\"gender\":\"Female\",\"thai\":\"มิร่า\",\"notes\":\"calm\"}],\"glossary\":[{\"en\":\"Ashen One\",\"th\":\"ผู้มอดไหม้\"}]}\n```"),
+                               &info, &why));
+        QVERIFY(info.known);
+        QCOMPARE(info.characters.first().gender, QStringLiteral("f"));
+        QCOMPARE(info.thaiNames.value(QStringLiteral("Mira")), QStringLiteral("มิร่า"));
+        QList<Character> have{{QStringLiteral("mira"), {}, QStringLiteral("my note")}};
+        mergeCharacters(have, info.characters, info.thaiNames);
+        QCOMPARE(have.size(), 1);
+        QCOMPARE(have.first().gender, QStringLiteral("f"));
+        QVERIFY(have.first().notes.startsWith(QStringLiteral("ชื่อไทย: มิร่า")));
+        QList<QPair<QString, QString>> g{{QStringLiteral("ashen one"), QStringLiteral("x")}};
+        QCOMPARE(mergeGlossary(g, info.glossary), 0); // a person's entry stays
+        QVERIFY(readAiGameInfo(QStringLiteral("{\"known\": false}"), &info, &why));
+        QVERIFY(!info.known);
+    }
+
     void tidyAnswers()
     {
         QCOMPARE(Translators::tidy(QStringLiteral("<think>hmm</think>\nThai: [Mira] ไปเลย")), QStringLiteral("ไปเลย"));
@@ -327,8 +349,9 @@ private slots:
             p.onText(full, {}, 11 + 2 * i, 10, false);
         }
         QTest::qWait(100);
-        QCOMPARE(ai.bodies.size(), asked);
+        Q_UNUSED(asked); // misreads may be guessed at (Ollama), but nothing of them is shown or kept
         QCOMPARE(lines.size(), rows);
+        QVERIFY(!m.find(part, {}, {}).has_value());
         for (const auto &call : shown)
             QVERIFY(!call.at(0).toString().isEmpty()); // never an empty box
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ใจเย็นๆ สิ"));
@@ -336,10 +359,39 @@ private slots:
         ai.answer = QStringLiteral("อะไรนะ");
         p.onText(QStringLiteral("What did you say?"), {}, 40, 10, true);
         QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("What did you say?"), {}, {}).has_value(), 5000);
+        QTest::qWait(50);
         const int asked2 = ai.bodies.size();
         p.onText(full, {}, 41, 10, true);
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ใจเย็นๆ สิ"));
         QCOMPARE(ai.bodies.size(), asked2);
+    }
+
+    // the first read of a moving picture is translated unseen; the second read shows it at once
+    void firstReadTranslatedAhead()
+    {
+        QTemporaryDir dir;
+        FakeAi ai;
+        ai.answer = QStringLiteral("ไปทางนี้");
+        QNetworkAccessManager net;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        Pipeline p(&m, &net);
+        Settings s;
+        s.fast.kind = "ollama";
+        s.fast.url = QStringLiteral("http://127.0.0.1:%1").arg(ai.port());
+        s.fast.model = "m";
+        p.setSettings(s);
+        Profile pr;
+        pr.name = QStringLiteral("Ahead Game");
+        p.setProfile(pr);
+        QSignalSpy shown(&p, &Pipeline::showText);
+        p.onText(QStringLiteral("This way, quickly."), {}, 1, 10, false);
+        QTest::qWait(300); // the answer comes while waiting for the second read
+        QCOMPARE(shown.size(), 0);
+        p.onText(QStringLiteral("This way, quickly."), {}, 2, 10, false);
+        QVERIFY(!shown.isEmpty()); // shown at the second read, nothing more to wait for
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ไปทางนี้"));
+        QVERIFY(m.find(QStringLiteral("This way, quickly."), {}, {}).has_value());
     }
 };
 

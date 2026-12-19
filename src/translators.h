@@ -74,4 +74,6 @@ public:
     static QString systemPrompt(const GameContext &g);
     static QString lineText(const QString &src, const QString &sp, const GameContext &g);
     static QString tidy(const QString &answer); // what the AI said → the Thai alone
+    // one whole answer to a question (Ollama asked for JSON), for filling in a game's details
+    static TranslateJob *ask(const TranslatorConfig &c, const QString &system, const QString &user, QNetworkAccessManager *net, QObject *parent);
 };

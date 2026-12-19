@@ -1,6 +1,7 @@
 #include "mainwindow.h"
 #include "capture.h"
 #include "devicewindow.h"
+#include "gameinfo.h"
 #include "hotkeys.h"
 #include "memory.h"
 #include "overlay.h"
@@ -13,6 +14,7 @@
 #include <QColorDialog>
 #include <QComboBox>
 #include <QDateTime>
+#include <QDialog>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -58,6 +60,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
     m_overlay = new Overlay;
     m_keys = new Hotkeys(this);
     m_set.load();
+    m_igdb = new Igdb(m_net, this);
 
     m_tabs = new QTabWidget;
     m_tabs->addTab(buildPlay(), QStringLiteral("เล่น"));
@@ -472,6 +475,53 @@ QWidget *MainWindow::buildGame()
 {
     auto *inner = new QWidget;
     auto *v = new QVBoxLayout(inner);
+    auto *ig = new QGroupBox(QStringLiteral("ข้อมูลเกม (ช่วยให้แปลถูกบริบท)"));
+    auto *iv = new QVBoxLayout(ig);
+    auto *ir = new QHBoxLayout;
+    m_igdbBtn = new QPushButton(QStringLiteral("ดึงจาก IGDB…"));
+    m_aiBtn = new QPushButton(QStringLiteral("ให้ AI ช่วยเติม (ชื่อไทย, คำศัพท์)"));
+    auto *keys = new QPushButton(QStringLiteral("IGDB key…"));
+    ir->addWidget(m_igdbBtn);
+    ir->addWidget(m_aiBtn);
+    ir->addWidget(keys);
+    ir->addStretch();
+    iv->addLayout(ir);
+    m_infoStatus = note(QStringLiteral("IGDB: เรื่องย่อ + ตัวละคร (ชื่อ เพศ) ของจริง — ต้องมี key ฟรีของ Twitch. "
+                                       "AI: ใช้ตัวแปลที่ตั้งไว้ (ตัวละเอียดถ้ามี) เติมเรื่องย่อ ชื่อไทยของตัวละคร และคำศัพท์ของเกม — ใช้หลัง IGDB จะแม่นกว่า; ตรวจก่อนใช้"));
+    iv->addWidget(m_infoStatus);
+    v->addWidget(ig);
+    connect(m_igdbBtn, &QPushButton::clicked, this, &MainWindow::igdbSearch);
+    connect(m_aiBtn, &QPushButton::clicked, this, &MainWindow::aiFill);
+    connect(keys, &QPushButton::clicked, this, [this] { igdbKeysDialog(); });
+    connect(m_igdb, &Igdb::failed, this, [this](const QString &w) {
+        m_igdbBtn->setEnabled(true);
+        m_infoStatus->setText(w);
+    });
+    connect(m_igdb, &Igdb::found, this, [this](const QList<GameHit> &hits) {
+        m_igdbBtn->setEnabled(true);
+        if (hits.isEmpty()) {
+            m_infoStatus->setText(QStringLiteral("IGDB ไม่พบเกมชื่อนี้ — ลองชื่อภาษาอังกฤษเต็มๆ"));
+            return;
+        }
+        QStringList labels;
+        for (const auto &h : hits)
+            labels << h.label();
+        bool ok = false;
+        const QString pick = QInputDialog::getItem(this, QStringLiteral("IGDB"), QStringLiteral("เกมไหน"), labels, 0, false, &ok);
+        if (!ok)
+            return;
+        m_igdbBtn->setEnabled(false);
+        m_infoStatus->setText(QStringLiteral("กำลังดึงข้อมูล…"));
+        m_igdb->fetch(hits[labels.indexOf(pick)].id);
+    });
+    connect(m_igdb, &Igdb::fetched, this, [this](const QString &name, const QString &summary, const QList<Character> &chars) {
+        m_igdbBtn->setEnabled(true);
+        applyFound(summary, chars, {}, {});
+        m_infoStatus->setText(QStringLiteral("จาก IGDB (%1): เรื่องย่อ%2 · ตัวละคร %3 คน — กด \"ให้ AI ช่วยเติม\" ต่อเพื่อชื่อไทยและคำศัพท์")
+                                  .arg(name)
+                                  .arg(summary.isEmpty() ? QStringLiteral(" (ไม่มี)") : QString())
+                                  .arg(chars.size()));
+    });
     auto *f = new QFormLayout;
     m_player = new QLineEdit;
     m_player->setPlaceholderText(QStringLiteral("ชื่อตัวละครของเรา (ถ้าเกมให้ตั้งเอง) — บรรทัดที่มีชื่อนี้ใช้คลังร่วมกับคนอื่นได้"));
@@ -606,6 +656,109 @@ QWidget *MainWindow::buildGame()
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     return scroll;
+}
+
+bool MainWindow::igdbKeysDialog()
+{
+    QDialog d(this);
+    d.setWindowTitle(QStringLiteral("IGDB key"));
+    auto *f = new QFormLayout(&d);
+    auto *how = new QLabel(QStringLiteral(
+        "IGDB เป็นของ Twitch ใช้ฟรี: ไปที่ <a href=\"https://dev.twitch.tv/console/apps\">dev.twitch.tv/console/apps</a> (ล็อกอิน Twitch, เปิด 2FA) → "
+        "Register Your Application → ชื่ออะไรก็ได้, OAuth Redirect URL: <b>http://localhost</b>, Category: Application Integration, "
+        "Client Type: <b>Confidential</b> → Create → Manage → ก๊อป Client ID และกด New Secret"));
+    how->setWordWrap(true);
+    how->setOpenExternalLinks(true);
+    auto *id = new QLineEdit(m_set.igdbId);
+    auto *secret = new QLineEdit(m_set.igdbSecret);
+    secret->setEchoMode(QLineEdit::PasswordEchoOnEdit);
+    f->addRow(how);
+    f->addRow(QStringLiteral("Client ID"), id);
+    f->addRow(QStringLiteral("Client Secret"), secret);
+    auto *ok = new QPushButton(QStringLiteral("บันทึก"));
+    f->addRow(ok);
+    connect(ok, &QPushButton::clicked, &d, &QDialog::accept);
+    d.resize(560, 240);
+    if (d.exec() != QDialog::Accepted)
+        return false;
+    m_set.igdbId = id->text().trimmed();
+    m_set.igdbSecret = secret->text().trimmed();
+    m_set.save();
+    return !m_set.igdbId.isEmpty() && !m_set.igdbSecret.isEmpty();
+}
+
+void MainWindow::igdbSearch()
+{
+    if ((m_set.igdbId.isEmpty() || m_set.igdbSecret.isEmpty()) && !igdbKeysDialog())
+        return;
+    m_igdb->setKeys(m_set.igdbId, m_set.igdbSecret);
+    bool ok = false;
+    const QString name = QInputDialog::getText(this, QStringLiteral("IGDB"), QStringLiteral("ชื่อเกม (ภาษาอังกฤษ)"), QLineEdit::Normal, m_profile.name, &ok).trimmed();
+    if (!ok || name.isEmpty())
+        return;
+    m_igdbBtn->setEnabled(false);
+    m_infoStatus->setText(QStringLiteral("กำลังค้น IGDB…"));
+    m_igdb->search(name);
+}
+
+void MainWindow::applyFound(const QString &summary, const QList<Character> &chars, const QList<QPair<QString, QString>> &gloss,
+                            const QHash<QString, QString> &thai)
+{
+    uiToProfile();
+    if (!summary.trimmed().isEmpty() && !m_profile.ctx.summary.contains(summary.trimmed().left(80)))
+        m_profile.ctx.summary = m_profile.ctx.summary.trimmed().isEmpty() ? summary.trimmed()
+                                                                          : m_profile.ctx.summary.trimmed() + QStringLiteral("\n\n") + summary.trimmed();
+    mergeCharacters(m_profile.ctx.characters, chars, thai);
+    // the characters' Thai names: in the glossary too, so they're written the same every time
+    QList<QPair<QString, QString>> g = gloss;
+    for (auto it = thai.constBegin(); it != thai.constEnd(); ++it)
+        g.prepend({it.key(), it.value()});
+    mergeGlossary(m_profile.ctx.glossary, g);
+    store::saveProfile(m_profile);
+    profileToUi();
+    m_pipe->setProfile(m_profile);
+}
+
+void MainWindow::aiFill()
+{
+    uiToSettings();
+    // the better translator if there is one (it knows more), else the fast one
+    TranslatorConfig c = m_set.refine.valid() && m_set.refine.kind != QStringLiteral("deepl") ? m_set.refine : m_set.fast;
+    if (!c.valid() || c.kind == QStringLiteral("deepl")) {
+        m_infoStatus->setText(QStringLiteral("ต้องมีตัวแปลที่เป็น AI (Ollama หรือ API แบบ OpenAI) ในแท็บตัวแปล"));
+        return;
+    }
+    uiToProfile();
+    GameContext g = m_profile.ctx;
+    g.name = m_profile.name;
+    m_aiBtn->setEnabled(false);
+    m_infoStatus->setText(QStringLiteral("%1 กำลังเขียนข้อมูลเกม… (อาจใช้เวลาเป็นนาทีกับรุ่นใหญ่)").arg(c.label()));
+    auto *job = askAiAboutGame(c, g, m_net, this);
+    connect(job, &TranslateJob::done, this, [this, job, c](const QString &text, const QString &err) {
+        job->deleteLater();
+        m_aiBtn->setEnabled(true);
+        if (!err.isEmpty()) {
+            m_infoStatus->setText(c.label() + QStringLiteral(": ") + err);
+            return;
+        }
+        AiGameInfo info;
+        QString why;
+        if (!readAiGameInfo(text, &info, &why)) {
+            m_infoStatus->setText(why);
+            qWarning("ai game info: %s — %s", qPrintable(why), qPrintable(text.left(500)));
+            return;
+        }
+        if (!info.known) {
+            m_infoStatus->setText(QStringLiteral("%1 ไม่รู้จักเกมนี้ — ลองดึงจาก IGDB ก่อน แล้วค่อยให้ AI ช่วยเติม").arg(c.label()));
+            return;
+        }
+        const int before = m_profile.ctx.glossary.size();
+        applyFound(info.summary, info.characters, info.glossary, info.thaiNames);
+        m_infoStatus->setText(QStringLiteral("%1 เติมให้แล้ว: ตัวละคร %2 คน, คำศัพท์ใหม่ %3 คำ — ตรวจและแก้ได้ในตารางด้านล่าง")
+                                  .arg(c.label())
+                                  .arg(info.characters.size())
+                                  .arg(m_profile.ctx.glossary.size() - before));
+    });
 }
 
 void MainWindow::updateMemoryInfo()

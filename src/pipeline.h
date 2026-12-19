@@ -27,6 +27,11 @@ struct Line {
     double ocrMs = 0, firstMs = -1, doneMs = -1;
     qint64 at = 0;
     bool final = false;
+    // the translator's side while it runs
+    bool spec = false;     // started on a first read, not shown until a second read agrees
+    QString partial;       // the words so far
+    bool fastDone = false; // the fast one ended while the line was still a guess
+    QString fastText, fastErr;
 };
 
 class Pipeline : public QObject {
@@ -66,6 +71,14 @@ private:
     void tick();
     void present(const QString &en, const QString &sp, const QString &th, const QString &kind, double ocrMs);
     void translate(const QString &en, const QString &sp, double ocrMs, bool refineOnly);
+    qint64 newLine(const QString &en, const QString &sp, double ocrMs);
+    TranslateJob *startFast(qint64 id, const TranslatorConfig &cfg, const TranslateRequest &req, bool refineOnly);
+    TranslateJob *startRefine(qint64 id, const TranslateRequest &req);
+    void fastFinished(Line &l, const QString &t, const QString &err, const QString &by, bool refineOnly);
+    // a line read once while the picture moves: translated already (unseen), shown if the next read agrees
+    void speculate(const QString &en, const QString &sp, const QString &key, const QSet<quint32> &grams, double ocrMs);
+    bool adoptSpec(const QString &key, const QSet<quint32> &grams);
+    void dropSpec();
     void commit(Line &l, const QString &th, const QString &by, const QString &kind);
     TranslateRequest request(const QString &en, const QString &sp) const;
     Line *line(qint64 id);
@@ -107,7 +120,12 @@ private:
     // the overlay seen by the capture? (checked at start with a test colour)
     bool m_probing = false, m_probeSeen = false;
     QTimer m_hide;
-    QPointer<TranslateJob> m_fastJob, m_refineJob;
+    QPointer<TranslateJob> m_fastJob, m_refineJob, m_specJob;
+    struct Spec {
+        qint64 id = 0;
+        QString key;
+        QSet<quint32> grams;
+    } m_spec;
 
     QVector<Turn> m_turns; // the conversation sent with each line (only added to, trimmed in jumps)
     QVector<Line> m_lines;

@@ -15,6 +15,7 @@ set(CORE
   src/capture.h src/capture_screen.cpp
   src/ocr.h src/ocr.cpp
   src/pipeline.h src/pipeline.cpp
+  src/gameinfo.h src/gameinfo.cpp
 )
 if(WIN32)
   list(APPEND CORE src/ocr_win.cpp)

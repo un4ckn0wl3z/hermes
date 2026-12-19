@@ -27,8 +27,8 @@ struct Profile {
 struct Settings {
     TranslatorConfig fast, refine; // refine: a better one that replaces the fast one's line (kind "" = none)
     bool eager = true;             // translate as soon as a line is read (else: once it stops changing)
-    int stableMs = 90;             // the picture unchanged this long: read it
-    int maxWaitMs = 250;           // still changing (video behind the text): read anyway this often
+    int stableMs = 60;             // the picture unchanged this long: read it
+    int maxWaitMs = 120;           // still changing (video behind the text): read anyway this often (OCR takes ~15 ms)
     int holdMs = 400;              // the original gone this long: the translation goes too
     double ocrScale = 1.5;         // small text read better bigger
     double fuzzyMin = 0.9;         // a near line from memory: at least this alike
@@ -42,6 +42,7 @@ struct Settings {
     QString place = QStringLiteral("below"); // "below", "above", "cover" (over the original), "custom" (the game's own box)
     bool showEnglish = false;
     QString packsUrl = QStringLiteral("https://raw.githubusercontent.com/un4ckn0wl3z/hermes/main/packs");
+    QString igdbId, igdbSecret; // a Twitch app's Client ID / Secret, for game details from IGDB
     QString lastProfile;
 
     void load();
