@@ -84,8 +84,11 @@ QT_QPA_PLATFORM=offscreen ./build/hermes_tests
 
 GitHub Actions ทำ zip ให้ทุก push (Actions → build → Artifacts)
 
-ออก release: แก้ `VERSION` ใน `CMakeLists.txt` → commit → `git tag v0.2.0 && git push origin v0.2.0`
-CI จะ build + เทส แล้วสร้าง GitHub Release พร้อม zip และ .sha256 (tag กับ VERSION ต้องตรงกัน ไม่งั้น CI ไม่ยอม)
+ออก release: แก้ `VERSION` ใน `CMakeLists.txt` → commit แล้วเลือกทางใดทางหนึ่ง
+- Actions → **build** → **Run workflow** → ติ๊ก *ออก release* → Run (CI สร้าง tag `v<VERSION>` ให้เอง)
+- หรือ `git tag v0.2.0 && git push origin v0.2.0` (tag กับ VERSION ต้องตรงกัน ไม่งั้น CI ไม่ยอม)
+
+CI จะ build + เทส แล้วสร้าง GitHub Release พร้อม zip และ .sha256 — เวอร์ชันที่ออกไปแล้วออกซ้ำไม่ได้
 
 ข้อมูลอยู่ที่ `%APPDATA%\un4ckn0wl3z\Hermes` (hermes.ini, profiles\, memory.db, hermes.log)
 
