@@ -1,0 +1,56 @@
+#pragma once
+// What Hermes keeps: settings (QSettings, hermes.ini) and one profile per game (profiles/<slug>.json),
+// both in Hermes' folder under %APPDATA%.
+
+#include "translators.h"
+
+#include <QColor>
+#include <QJsonObject>
+#include <QRect>
+#include <QString>
+#include <QStringList>
+
+struct Profile {
+    QString name = QStringLiteral("New game");
+    QString source;       // "screen:<QScreen name>" or "device:<camera id>"
+    QRect dialogue;       // where the original subtitle/dialogue is, in the source's pixels
+    QRect speaker;        // where the speaker's name is (empty: none)
+    QStringList exes;     // PC games: their .exe names, to pick this profile when they're in front
+    GameContext ctx;      // name, summary, player, characters, glossary, notes
+    QString slug() const; // the memory's and the pack's key for this game
+
+    QJsonObject toJson() const;
+    static Profile fromJson(const QJsonObject &o);
+};
+
+struct Settings {
+    TranslatorConfig fast, refine; // refine: a better one that replaces the fast one's line (kind "" = none)
+    bool eager = true;             // translate as soon as a line is read (else: once it stops changing)
+    int stableMs = 90;             // the picture unchanged this long: read it
+    int maxWaitMs = 250;           // still changing (video behind the text): read anyway this often
+    int holdMs = 400;              // the original gone this long: the translation goes too
+    double ocrScale = 1.5;         // small text read better bigger
+    double fuzzyMin = 0.9;         // a near line from memory: at least this alike
+    int historyLines = 16;         // earlier lines sent with each new one
+    bool useMemory = true;
+    // the translation on screen
+    QString font = QStringLiteral("Leelawadee UI");
+    int fontPx = 30;
+    QColor color = Qt::white, outline = Qt::black;
+    int bgOpacity = 55; // %
+    QString place = QStringLiteral("below"); // "cover" (over the original), "below", "above"
+    bool showEnglish = false;
+    QString packsUrl = QStringLiteral("https://raw.githubusercontent.com/un4ckn0wl3z/hermes/main/packs");
+    QString lastProfile;
+
+    void load();
+    void save() const;
+};
+
+namespace store {
+QString dir();                 // Hermes' folder
+QStringList profiles();        // slugs
+Profile loadProfile(const QString &slug);
+void saveProfile(const Profile &p);
+void removeProfile(const QString &slug);
+} // namespace store

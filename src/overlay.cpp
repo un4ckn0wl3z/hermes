@@ -1,0 +1,256 @@
+#include "overlay.h"
+
+#include <QFontMetrics>
+#include <QGuiApplication>
+#include <QPainter>
+#include <QPainterPath>
+#include <QScreen>
+#include <QTextLayout>
+
+#ifdef _WIN32
+#include <windows.h>
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+#endif
+
+SubtitleLook SubtitleLook::from(const Settings &s)
+{
+    SubtitleLook l;
+    l.font = s.font;
+    l.px = s.fontPx;
+    l.color = s.color;
+    l.outline = s.outline;
+    l.bgOpacity = s.bgOpacity;
+    l.showEnglish = s.showEnglish;
+    return l;
+}
+
+namespace {
+
+QFont fontOf(const SubtitleLook &look, double scale, bool bold)
+{
+    QFont f(look.font);
+    f.setPixelSize(std::max(8, int(look.px * scale)));
+    f.setBold(bold);
+    f.setStyleStrategy(QFont::PreferAntialias);
+    return f;
+}
+
+struct Block {
+    QString text;
+    QFont font;
+    QColor color;
+};
+
+QList<Block> blocks(const SubtitleLook &look, const QString &th, const QString &en, const QString &sp, bool final)
+{
+    QList<Block> b;
+    if (!sp.isEmpty())
+        b.append({sp, fontOf(look, 0.72, true), QColor(0xF2, 0xC1, 0x4E)});
+    QColor c = look.color;
+    if (!final)
+        c.setAlphaF(0.85);
+    b.append({th.isEmpty() ? QStringLiteral("…") : th, fontOf(look, 1.0, false), c});
+    if (look.showEnglish && !en.isEmpty())
+        b.append({en, fontOf(look, 0.6, false), QColor(220, 220, 220)});
+    return b;
+}
+
+// the lines of one block at this width
+QList<QTextLine> layoutBlock(QTextLayout &tl, int width)
+{
+    QList<QTextLine> lines;
+    tl.beginLayout();
+    qreal y = 0;
+    while (true) {
+        QTextLine l = tl.createLine();
+        if (!l.isValid())
+            break;
+        l.setLineWidth(width);
+        l.setPosition(QPointF(0, y));
+        y += l.height();
+        lines.append(l);
+    }
+    tl.endLayout();
+    return lines;
+}
+
+constexpr int kPad = 12, kGap = 4;
+
+} // namespace
+
+int SubtitlePainter::height(const SubtitleLook &look, int width, const QString &th, const QString &en, const QString &sp)
+{
+    int h = kPad * 2;
+    const auto bs = blocks(look, th, en, sp, true);
+    for (int i = 0; i < bs.size(); ++i) {
+        QTextLayout tl(bs[i].text, bs[i].font);
+        QTextOption o(Qt::AlignHCenter);
+        o.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        tl.setTextOption(o);
+        for (const QTextLine &l : layoutBlock(tl, width - kPad * 2))
+            h += int(l.height());
+        if (i)
+            h += kGap;
+    }
+    return h;
+}
+
+void SubtitlePainter::paint(QPainter &p, const QRect &r, const SubtitleLook &look, const QString &th, const QString &en, const QString &sp, bool final)
+{
+    p.setRenderHint(QPainter::Antialiasing);
+    const auto bs = blocks(look, th, en, sp, final);
+    // everything as outlined paths, so it reads on any picture
+    QList<std::pair<QPainterPath, QColor>> paths;
+    qreal y = 0, widest = 0;
+    for (int i = 0; i < bs.size(); ++i) {
+        if (i)
+            y += kGap;
+        QTextLayout tl(bs[i].text, bs[i].font);
+        QTextOption o(Qt::AlignHCenter);
+        o.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+        tl.setTextOption(o);
+        QPainterPath path;
+        for (const QTextLine &l : layoutBlock(tl, r.width() - kPad * 2)) {
+            const QString part = bs[i].text.mid(l.textStart(), l.textLength()).trimmed();
+            const qreal w = QFontMetricsF(bs[i].font).horizontalAdvance(part);
+            widest = std::max(widest, w);
+            path.addText(QPointF((r.width() - w) / 2, y + l.ascent()), bs[i].font, part);
+            y += l.height();
+        }
+        paths.append({path, bs[i].color});
+    }
+    const qreal totalH = y;
+    const QPointF origin(r.left(), r.top() + (r.height() - totalH) / 2);
+    if (look.bgOpacity > 0) {
+        const qreal bw = std::min<qreal>(r.width(), widest + kPad * 3);
+        QColor bg(0, 0, 0, look.bgOpacity * 255 / 100);
+        p.setPen(Qt::NoPen);
+        p.setBrush(bg);
+        p.drawRoundedRect(QRectF(r.left() + (r.width() - bw) / 2, origin.y() - kPad / 2, bw, totalH + kPad), 10, 10);
+    }
+    p.translate(origin);
+    const qreal ow = std::max(2.0, look.px / 9.0);
+    for (const auto &[path, color] : paths) {
+        p.strokePath(path, QPen(look.outline, ow, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.fillPath(path, color);
+    }
+    p.translate(-origin);
+}
+
+Overlay::Overlay(QWidget *parent) : QWidget(parent)
+{
+    setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint | Qt::Tool | Qt::WindowTransparentForInput | Qt::WindowDoesNotAcceptFocus |
+                   Qt::NoDropShadowWindowHint);
+    setAttribute(Qt::WA_TranslucentBackground);
+    setAttribute(Qt::WA_ShowWithoutActivating);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+    setWindowTitle(QStringLiteral("Hermes overlay"));
+    // games put themselves on top now and then: back on top every second
+    m_topmost.setInterval(1000);
+    connect(&m_topmost, &QTimer::timeout, this, [this] {
+#ifdef _WIN32
+        if (isVisible())
+            SetWindowPos(HWND(winId()), HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+#endif
+    });
+}
+
+void Overlay::makeNative()
+{
+#ifdef _WIN32
+    HWND h = HWND(winId());
+    LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
+    SetWindowLongPtrW(h, GWL_EXSTYLE, ex | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST);
+    // not in screen captures: Hermes mustn't read its own Thai (nor recordings show it twice)
+    if (!SetWindowDisplayAffinity(h, WDA_EXCLUDEFROMCAPTURE))
+        qWarning("overlay: can't hide from capture (Windows 10 2004 or newer needed); keep it off the original's area");
+#endif
+}
+
+void Overlay::showEvent(QShowEvent *e)
+{
+    QWidget::showEvent(e);
+    makeNative();
+    m_topmost.start();
+}
+
+void Overlay::setLook(const SubtitleLook &look, const QString &place)
+{
+    m_look = look;
+    m_place = place;
+    this->place();
+    update();
+}
+
+void Overlay::setArea(QScreen *screen, const QRect &area)
+{
+    m_screen = screen;
+    m_area = area;
+    place();
+}
+
+void Overlay::setEnabledByUser(bool on)
+{
+    m_userOn = on;
+    if (!on)
+        hide();
+    else if (m_has)
+        show();
+}
+
+void Overlay::place()
+{
+    if (!m_screen || m_area.isEmpty())
+        return;
+    const double dpr = m_screen->devicePixelRatio();
+    const QRect sg = m_screen->geometry();
+    QRect a(sg.x() + int(m_area.x() / dpr), sg.y() + int(m_area.y() / dpr), int(m_area.width() / dpr), int(m_area.height() / dpr));
+    const int w = std::min(sg.width(), std::max(a.width(), std::min(sg.width() * 2 / 3, 900)));
+    const int h = std::max(SubtitlePainter::height(m_look, w, m_th.isEmpty() ? QStringLiteral("ก") : m_th, m_en, m_sp),
+                           m_place == QStringLiteral("cover") ? a.height() : 0);
+    int x = a.center().x() - w / 2, y;
+    if (m_place == QStringLiteral("cover"))
+        y = a.center().y() - h / 2;
+    else if (m_place == QStringLiteral("above"))
+        y = a.top() - h - 6;
+    else
+        y = a.bottom() + 6;
+    x = std::clamp(x, sg.left(), sg.right() - w);
+    y = std::clamp(y, sg.top(), sg.bottom() - h);
+    setGeometry(x, y, w, h);
+}
+
+void Overlay::showText(const QString &th, const QString &en, const QString &sp, bool final)
+{
+    m_th = th;
+    m_en = en;
+    m_sp = sp;
+    m_final = final;
+    m_has = true;
+    place();
+    if (m_userOn && !isVisible())
+        show();
+    update();
+}
+
+void Overlay::hideText()
+{
+    m_has = false;
+    hide();
+}
+
+void Overlay::paintEvent(QPaintEvent *)
+{
+    QPainter p(this);
+    SubtitleLook look = m_look;
+    if (m_place == QStringLiteral("cover")) { // the original hidden under it
+        p.setRenderHint(QPainter::Antialiasing);
+        p.setPen(Qt::NoPen);
+        p.setBrush(QColor(0, 0, 0, std::max(look.bgOpacity, 92) * 255 / 100));
+        p.drawRoundedRect(QRectF(rect()), 10, 10);
+        look.bgOpacity = 0;
+    }
+    SubtitlePainter::paint(p, rect(), look, m_th, m_en, m_sp, m_final);
+}

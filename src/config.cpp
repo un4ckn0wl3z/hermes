@@ -1,0 +1,185 @@
+#include "config.h"
+#include "memory.h"
+
+#include <QDir>
+#include <QFile>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QSettings>
+#include <QStandardPaths>
+
+QString Profile::slug() const { return Memory::slug(name); }
+
+static QJsonObject rectJson(const QRect &r) { return QJsonObject{{"x", r.x()}, {"y", r.y()}, {"w", r.width()}, {"h", r.height()}}; }
+static QRect rectFrom(const QJsonObject &o) { return QRect(o["x"].toInt(), o["y"].toInt(), o["w"].toInt(), o["h"].toInt()); }
+
+QJsonObject Profile::toJson() const
+{
+    QJsonArray chars, gloss;
+    for (const auto &c : ctx.characters)
+        chars.append(QJsonObject{{"name", c.name}, {"gender", c.gender}, {"notes", c.notes}});
+    for (const auto &g : ctx.glossary)
+        gloss.append(QJsonObject{{"en", g.first}, {"th", g.second}});
+    return QJsonObject{{"name", name},
+                       {"source", source},
+                       {"dialogue", rectJson(dialogue)},
+                       {"speaker", rectJson(speaker)},
+                       {"exes", QJsonArray::fromStringList(exes)},
+                       {"player", ctx.player},
+                       {"summary", ctx.summary},
+                       {"notes", ctx.notes},
+                       {"characters", chars},
+                       {"glossary", gloss}};
+}
+
+Profile Profile::fromJson(const QJsonObject &o)
+{
+    Profile p;
+    p.name = o["name"].toString(p.name);
+    p.source = o["source"].toString();
+    p.dialogue = rectFrom(o["dialogue"].toObject());
+    p.speaker = rectFrom(o["speaker"].toObject());
+    for (const auto &e : o["exes"].toArray())
+        p.exes << e.toString();
+    p.ctx.name = p.name;
+    p.ctx.player = o["player"].toString();
+    p.ctx.summary = o["summary"].toString();
+    p.ctx.notes = o["notes"].toString();
+    for (const auto &c : o["characters"].toArray()) {
+        const QJsonObject co = c.toObject();
+        p.ctx.characters.append({co["name"].toString(), co["gender"].toString(), co["notes"].toString()});
+    }
+    for (const auto &g : o["glossary"].toArray()) {
+        const QJsonObject go = g.toObject();
+        p.ctx.glossary.append({go["en"].toString(), go["th"].toString()});
+    }
+    return p;
+}
+
+static void loadTr(QSettings &s, const QString &g, TranslatorConfig &c, const TranslatorConfig &def)
+{
+    s.beginGroup(g);
+    c.kind = s.value("kind", def.kind).toString();
+    c.url = s.value("url", def.url).toString();
+    c.key = s.value("key", def.key).toString();
+    c.model = s.value("model", def.model).toString();
+    c.temperature = s.value("temperature", def.temperature).toDouble();
+    c.numCtx = s.value("numCtx", def.numCtx).toInt();
+    s.endGroup();
+}
+
+static void saveTr(QSettings &s, const QString &g, const TranslatorConfig &c)
+{
+    s.beginGroup(g);
+    s.setValue("kind", c.kind);
+    s.setValue("url", c.url);
+    s.setValue("key", c.key);
+    s.setValue("model", c.model);
+    s.setValue("temperature", c.temperature);
+    s.setValue("numCtx", c.numCtx);
+    s.endGroup();
+}
+
+static QSettings *settingsFile()
+{
+    static QSettings s(store::dir() + QStringLiteral("/hermes.ini"), QSettings::IniFormat);
+    return &s;
+}
+
+void Settings::load()
+{
+    QSettings &s = *settingsFile();
+    TranslatorConfig f;
+    f.kind = "ollama";
+    f.url = "http://127.0.0.1:11434";
+    f.model = "gemma3:12b";
+    TranslatorConfig r;
+    r.kind = "";
+    loadTr(s, "fast", fast, f);
+    loadTr(s, "refine", refine, r);
+    const Settings d;
+    eager = s.value("eager", d.eager).toBool();
+    stableMs = s.value("stableMs", d.stableMs).toInt();
+    maxWaitMs = s.value("maxWaitMs", d.maxWaitMs).toInt();
+    holdMs = s.value("holdMs", d.holdMs).toInt();
+    ocrScale = s.value("ocrScale", d.ocrScale).toDouble();
+    fuzzyMin = s.value("fuzzyMin", d.fuzzyMin).toDouble();
+    historyLines = s.value("historyLines", d.historyLines).toInt();
+    useMemory = s.value("useMemory", d.useMemory).toBool();
+    font = s.value("font", d.font).toString();
+    fontPx = s.value("fontPx", d.fontPx).toInt();
+    color = QColor(s.value("color", d.color.name()).toString());
+    outline = QColor(s.value("outline", d.outline.name()).toString());
+    bgOpacity = s.value("bgOpacity", d.bgOpacity).toInt();
+    place = s.value("place", d.place).toString();
+    showEnglish = s.value("showEnglish", d.showEnglish).toBool();
+    packsUrl = s.value("packsUrl", d.packsUrl).toString();
+    lastProfile = s.value("lastProfile").toString();
+}
+
+void Settings::save() const
+{
+    QSettings &s = *settingsFile();
+    saveTr(s, "fast", fast);
+    saveTr(s, "refine", refine);
+    s.setValue("eager", eager);
+    s.setValue("stableMs", stableMs);
+    s.setValue("maxWaitMs", maxWaitMs);
+    s.setValue("holdMs", holdMs);
+    s.setValue("ocrScale", ocrScale);
+    s.setValue("fuzzyMin", fuzzyMin);
+    s.setValue("historyLines", historyLines);
+    s.setValue("useMemory", useMemory);
+    s.setValue("font", font);
+    s.setValue("fontPx", fontPx);
+    s.setValue("color", color.name());
+    s.setValue("outline", outline.name());
+    s.setValue("bgOpacity", bgOpacity);
+    s.setValue("place", place);
+    s.setValue("showEnglish", showEnglish);
+    s.setValue("packsUrl", packsUrl);
+    s.setValue("lastProfile", lastProfile);
+    s.sync();
+}
+
+namespace store {
+
+QString dir()
+{
+    static const QString d = [] {
+        QString p = qEnvironmentVariable("HERMES_HOME");
+        if (p.isEmpty())
+            p = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+        QDir().mkpath(p + QStringLiteral("/profiles"));
+        return p;
+    }();
+    return d;
+}
+
+QStringList profiles()
+{
+    QStringList out;
+    for (const QString &f : QDir(dir() + QStringLiteral("/profiles")).entryList({QStringLiteral("*.json")}, QDir::Files, QDir::Name))
+        out << f.chopped(5);
+    return out;
+}
+
+Profile loadProfile(const QString &slug)
+{
+    QFile f(dir() + QStringLiteral("/profiles/") + slug + QStringLiteral(".json"));
+    if (!f.open(QIODevice::ReadOnly))
+        return {};
+    return Profile::fromJson(QJsonDocument::fromJson(f.readAll()).object());
+}
+
+void saveProfile(const Profile &p)
+{
+    QFile f(dir() + QStringLiteral("/profiles/") + p.slug() + QStringLiteral(".json"));
+    if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        f.write(QJsonDocument(p.toJson()).toJson());
+}
+
+void removeProfile(const QString &slug) { QFile::remove(dir() + QStringLiteral("/profiles/") + slug + QStringLiteral(".json")); }
+
+} // namespace store

@@ -1,0 +1,296 @@
+// The parts that don't need Windows: keys, memory, packs, translators (against a fake server), the
+// pipeline from read text to shown Thai.
+#include "memory.h"
+#include "pipeline.h"
+#include "textkey.h"
+#include "translators.h"
+
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QNetworkAccessManager>
+#include <QSignalSpy>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTemporaryDir>
+#include <QtTest>
+
+// A tiny HTTP server answering like Ollama (/api/chat, NDJSON) and OpenAI (/v1/chat/completions, SSE).
+class FakeAi : public QObject {
+    Q_OBJECT
+public:
+    QString answer = QStringLiteral("สวัสดีครับ");
+    QList<QJsonObject> bodies;
+    int port() const { return m_srv.serverPort(); }
+    FakeAi()
+    {
+        m_srv.listen(QHostAddress::LocalHost);
+        connect(&m_srv, &QTcpServer::newConnection, this, [this] {
+            while (QTcpSocket *s = m_srv.nextPendingConnection()) {
+                auto *buf = new QByteArray;
+                connect(s, &QTcpSocket::readyRead, this, [this, s, buf] {
+                    *buf += s->readAll();
+                    const qsizetype he = buf->indexOf("\r\n\r\n");
+                    if (he < 0)
+                        return;
+                    const QByteArray head = buf->left(he);
+                    qsizetype len = 0;
+                    for (const QByteArray &l : head.split('\n'))
+                        if (l.toLower().startsWith("content-length:"))
+                            len = l.mid(15).trimmed().toLongLong();
+                    if (buf->size() < he + 4 + len)
+                        return;
+                    const QByteArray body = buf->mid(he + 4, len);
+                    bodies << QJsonDocument::fromJson(body).object();
+                    const bool sse = head.contains("/chat/completions");
+                    QByteArray out;
+                    const QStringList pieces = {answer.left(3), answer.mid(3)};
+                    if (sse) {
+                        for (const QString &p : pieces)
+                            out += "data: " +
+                                   QJsonDocument(QJsonObject{{"choices", QJsonArray{QJsonObject{{"delta", QJsonObject{{"content", p}}}}}}}).toJson(QJsonDocument::Compact) +
+                                   "\n\n";
+                        out += "data: [DONE]\n\n";
+                    } else {
+                        for (const QString &p : pieces)
+                            out += QJsonDocument(QJsonObject{{"message", QJsonObject{{"role", "assistant"}, {"content", p}}}, {"done", false}})
+                                       .toJson(QJsonDocument::Compact) +
+                                   "\n";
+                        out += "{\"done\":true}\n";
+                    }
+                    s->write("HTTP/1.1 200 OK\r\nContent-Type: " + QByteArray(sse ? "text/event-stream" : "application/x-ndjson") +
+                             "\r\nConnection: close\r\nContent-Length: " + QByteArray::number(out.size()) + "\r\n\r\n" + out);
+                    s->disconnectFromHost();
+                    buf->clear();
+                });
+                connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+                connect(s, &QObject::destroyed, this, [buf] { delete buf; });
+            }
+        });
+    }
+
+private:
+    QTcpServer m_srv;
+};
+
+class TestCore : public QObject {
+    Q_OBJECT
+private slots:
+    void keysMatchOcrVariants()
+    {
+        const auto a = textkey::key(textkey::clean(QStringLiteral("I'll be back, Kai!")), QStringLiteral("Kai"));
+        const auto b = textkey::key(textkey::clean(QStringLiteral("l’ll  be back, Kai")), QStringLiteral("Kai"));
+        QCOMPARE(a.exact, b.exact);
+        QCOMPARE(a.tmpl, b.tmpl);
+        QCOMPARE(a.values, QStringList{QStringLiteral("Kai")});
+        QCOMPARE(textkey::clean(QStringLiteral("some-\nthing  “quoted”")), QStringLiteral("something \"quoted\""));
+    }
+
+    void templates()
+    {
+        const auto k = textkey::key(QStringLiteral("You got 25 gold."));
+        QCOMPARE(k.values, QStringList{QStringLiteral("25")});
+        const QString t = textkey::toTemplate(QStringLiteral("ได้รับ 25 ทอง"), k.values);
+        QCOMPARE(t, QStringLiteral("ได้รับ {0} ทอง"));
+        QCOMPARE(textkey::fill(t, {QStringLiteral("1,200")}), QStringLiteral("ได้รับ 1,200 ทอง"));
+        QVERIFY(textkey::toTemplate(QStringLiteral("ได้รับยี่สิบห้าทอง"), k.values).isEmpty());
+    }
+
+    void memoryFindsExactTemplateAndNear()
+    {
+        QTemporaryDir dir;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        m.setGame(QStringLiteral("test-game"));
+        m.add(QStringLiteral("The bridge won't hold for long."), {}, QStringLiteral("สะพานทนได้อีกไม่นาน"), QStringLiteral("gemma3"), false, {});
+        m.add(QStringLiteral("You got 25 gold."), {}, QStringLiteral("ได้รับ 25 ทอง"), QStringLiteral("gemma3"), false, {});
+        auto h = m.find(QStringLiteral("The bridge won't hold for long."), {}, {});
+        QVERIFY(h);
+        QCOMPARE(h->kind, QStringLiteral("exact"));
+        h = m.find(QStringLiteral("The bridge won't hoId for Iong"), {}, {}); // OCR: I for l, no full stop
+        QVERIFY(h);
+        QCOMPARE(h->kind, QStringLiteral("exact")); // look-alikes are the same key
+        QCOMPARE(h->th, QStringLiteral("สะพานทนได้อีกไม่นาน"));
+        h = m.find(QStringLiteral("You got 340 gold."), {}, {});
+        QVERIFY(h);
+        QCOMPARE(h->kind, QStringLiteral("template"));
+        QCOMPARE(h->th, QStringLiteral("ได้รับ 340 ทอง"));
+        h = m.find(QStringLiteral("The bridge won't hold fr long."), {}, {}, 0.85); // a letter lost: near
+        QVERIFY(h);
+        QCOMPARE(h->kind, QStringLiteral("near"));
+        QVERIFY(!m.find(QStringLiteral("Something else entirely here."), {}, {}));
+    }
+
+    void speakersAndPeople()
+    {
+        QTemporaryDir dir;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        m.setGame(QStringLiteral("g"));
+        m.add(QStringLiteral("I'm fine."), QStringLiteral("Mira"), QStringLiteral("ฉันไม่เป็นไรค่ะ"), QStringLiteral("ai"), false, {});
+        m.add(QStringLiteral("I'm fine."), QStringLiteral("Joel"), QStringLiteral("ผมไม่เป็นไรครับ"), QStringLiteral("ai"), false, {});
+        QCOMPARE(m.find(QStringLiteral("I'm fine."), QStringLiteral("Joel"), {})->th, QStringLiteral("ผมไม่เป็นไรครับ"));
+        QCOMPARE(m.find(QStringLiteral("I'm fine."), QStringLiteral("Mira"), {})->th, QStringLiteral("ฉันไม่เป็นไรค่ะ"));
+        QVERIFY(!m.find(QStringLiteral("I'm fine."), QStringLiteral("Bob"), {})); // short, someone else: not guessed
+        // a person's translation isn't replaced by a machine's
+        m.add(QStringLiteral("I'm fine."), QStringLiteral("Joel"), QStringLiteral("สบายดี"), QStringLiteral("person"), true, {});
+        m.add(QStringLiteral("I'm fine."), QStringLiteral("Joel"), QStringLiteral("ผมโอเค"), QStringLiteral("ai"), false, {});
+        QCOMPARE(m.find(QStringLiteral("I'm fine."), QStringLiteral("Joel"), {})->th, QStringLiteral("สบายดี"));
+    }
+
+    void packsRoundTripAndPersist()
+    {
+        QTemporaryDir dir;
+        QByteArray pack;
+        {
+            Memory m;
+            QVERIFY(m.open(dir.filePath("a.db")));
+            m.setGame(QStringLiteral("g"));
+            m.add(QStringLiteral("Welcome back, Kai."), QStringLiteral("Mira"), QStringLiteral("ยินดีต้อนรับกลับ Kai"), QStringLiteral("ai"), false,
+                  QStringLiteral("Kai"));
+            m.add(QStringLiteral("Open the gate."), {}, QStringLiteral("เปิดประตู"), QStringLiteral("person"), true, QStringLiteral("Kai"));
+            QCOMPARE(m.unshared(), 2);
+            pack = m.exportPack(true, QStringLiteral("Kai"));
+            QCOMPARE(m.unshared(), 0);
+            QVERIFY(!pack.contains("Kai")); // the player's own name stays here
+        }
+        { // kept on disk
+            Memory m;
+            QVERIFY(m.open(dir.filePath("a.db")));
+            m.setGame(QStringLiteral("g"));
+            QCOMPARE(m.count(), 2);
+        }
+        Memory other; // another player, another name
+        QVERIFY(other.open(dir.filePath("b.db")));
+        other.setGame(QStringLiteral("g"));
+        QCOMPARE(other.importPack(pack, QStringLiteral("Lena")), 2);
+        auto h = other.find(QStringLiteral("Welcome back, Lena."), QStringLiteral("Mira"), QStringLiteral("Lena"));
+        QVERIFY(h);
+        QCOMPARE(h->th, QStringLiteral("ยินดีต้อนรับกลับ Lena"));
+        QVERIFY(other.find(QStringLiteral("Open the gate."), {}, {})->human);
+        QCOMPARE(other.importPack(pack, QStringLiteral("Lena")), 0); // nothing new
+    }
+
+    void ollamaStreams()
+    {
+        FakeAi ai;
+        QNetworkAccessManager net;
+        TranslatorConfig c;
+        c.kind = "ollama";
+        c.url = QStringLiteral("http://127.0.0.1:%1").arg(ai.port());
+        c.model = "m";
+        TranslateRequest r;
+        r.ctx.name = QStringLiteral("Test Game");
+        r.ctx.characters.append({QStringLiteral("Mira"), QStringLiteral("f"), {}});
+        r.history.append({QStringLiteral("Hi."), QStringLiteral("Mira"), QStringLiteral("หวัดดี")});
+        r.src = QStringLiteral("Hello.");
+        r.sp = QStringLiteral("Mira");
+        auto *job = Translators::start(c, r, &net, nullptr);
+        QSignalSpy part(job, &TranslateJob::partial), done(job, &TranslateJob::done);
+        QVERIFY(done.wait(5000));
+        QVERIFY(part.size() >= 2);
+        QCOMPARE(done.first().at(0).toString(), QStringLiteral("สวัสดีครับ"));
+        QVERIFY(done.first().at(1).toString().isEmpty());
+        const QJsonArray msgs = ai.bodies.last()["messages"].toArray();
+        QCOMPARE(msgs.size(), 4); // system, the earlier line and its answer, the new line
+        QCOMPARE(msgs.last().toObject()["content"].toString(), QStringLiteral("[Mira (female)] Hello."));
+        QVERIFY(msgs.first().toObject()["content"].toString().contains(QStringLiteral("Mira (female)")));
+        QCOMPARE(ai.bodies.last()["think"].toBool(true), false);
+        delete job;
+    }
+
+    void openAiStreams()
+    {
+        FakeAi ai;
+        ai.answer = QStringLiteral("\"ไปกันเถอะ\"");
+        QNetworkAccessManager net;
+        TranslatorConfig c;
+        c.kind = "openai";
+        c.url = QStringLiteral("http://127.0.0.1:%1/v1").arg(ai.port());
+        c.model = "gpt";
+        c.key = "k";
+        TranslateRequest r;
+        r.src = QStringLiteral("Let's go.");
+        auto *job = Translators::start(c, r, &net, nullptr);
+        QSignalSpy done(job, &TranslateJob::done);
+        QVERIFY(done.wait(5000));
+        QCOMPARE(done.first().at(0).toString(), QStringLiteral("ไปกันเถอะ")); // quotes taken off
+        delete job;
+    }
+
+    void tidyAnswers()
+    {
+        QCOMPARE(Translators::tidy(QStringLiteral("<think>hmm</think>\nThai: [Mira] ไปเลย")), QStringLiteral("ไปเลย"));
+        QCOMPARE(Translators::tidy(QStringLiteral("“เปิดประตู”")), QStringLiteral("เปิดประตู"));
+    }
+
+    void pipelineMemoryThenTranslator()
+    {
+        QTemporaryDir dir;
+        qputenv("HERMES_HOME", dir.path().toUtf8());
+        FakeAi ai;
+        ai.answer = QStringLiteral("ระวังข้างหลัง");
+        QNetworkAccessManager net;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        Pipeline p(&m, &net);
+        Settings s;
+        s.fast.kind = "ollama";
+        s.fast.url = QStringLiteral("http://127.0.0.1:%1").arg(ai.port());
+        s.fast.model = "m";
+        p.setSettings(s);
+        Profile pr;
+        pr.name = QStringLiteral("Pipe Game");
+        p.setProfile(pr);
+        m.add(QStringLiteral("Follow me."), {}, QStringLiteral("ตามมา"), QStringLiteral("ai"), false, {});
+        QSignalSpy shown(&p, &Pipeline::showText), lines(&p, &Pipeline::lineChanged);
+        // from memory: at once, nothing asked
+        const int asked = ai.bodies.size();
+        p.onText(QStringLiteral("Follow me."), {}, 1, 20, true);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ตามมา"));
+        QCOMPARE(shown.last().at(3).toBool(), true);
+        QCOMPARE(ai.bodies.size(), asked);
+        // the same line read again: nothing new
+        const int n = shown.size();
+        p.onText(QStringLiteral("Follow me"), {}, 2, 20, true);
+        QCOMPARE(shown.size(), n);
+        // a new line: translated, streamed, then kept
+        p.onText(QStringLiteral("Watch your back."), QStringLiteral("Mira:"), 3, 20, true);
+        QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("Watch your back."), QStringLiteral("Mira"), {}).has_value(), 5000);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ระวังข้างหลัง"));
+        QCOMPARE(shown.last().at(2).toString(), QStringLiteral("Mira"));
+        // and the earlier line goes with the next one as context
+        p.onText(QStringLiteral("Something new here."), {}, 4, 20, true);
+        QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("Something new here."), {}, {}).has_value(), 5000);
+        const QJsonArray msgs = ai.bodies.last()["messages"].toArray();
+        QVERIFY(msgs.size() >= 5);
+        QVERIFY(msgs[msgs.size() - 2].toObject()["content"].toString().contains(QStringLiteral("ระวังข้างหลัง")));
+    }
+
+    void notEagerWaitsForSecondRead()
+    {
+        QTemporaryDir dir;
+        FakeAi ai;
+        QNetworkAccessManager net;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        Pipeline p(&m, &net);
+        Settings s;
+        s.eager = false;
+        s.fast.kind = "ollama";
+        s.fast.url = QStringLiteral("http://127.0.0.1:%1").arg(ai.port());
+        s.fast.model = "m";
+        p.setSettings(s);
+        Profile pr;
+        pr.name = QStringLiteral("Wait Game");
+        p.setProfile(pr);
+        QSignalSpy lines(&p, &Pipeline::lineChanged);
+        p.onText(QStringLiteral("Hold on a second."), {}, 1, 10, false); // still changing: waits
+        QCOMPARE(lines.size(), 0);
+        p.onText(QStringLiteral("Hold on a second."), {}, 2, 10, false); // the same again: go
+        QCOMPARE(lines.size(), 1);
+    }
+};
+
+QTEST_MAIN(TestCore)
+#include "test_core.moc"

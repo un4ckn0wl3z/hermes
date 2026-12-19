@@ -1,0 +1,103 @@
+#pragma once
+// From pictures to Thai on screen:
+//   the areas change → once they hold still (or every so often if video moves behind them) → OCR
+//   → a new line? → from memory (instant) or a translator (streamed; a better one may replace it)
+//   → shown, kept in memory and in the conversation sent with the next lines.
+
+#include "capture.h"
+#include "config.h"
+#include "memory.h"
+#include "translators.h"
+
+#include <QElapsedTimer>
+#include <QHash>
+#include <QImage>
+#include <QObject>
+#include <QPointer>
+#include <QSet>
+#include <QTimer>
+#include <QVector>
+
+class Ocr;
+class QNetworkAccessManager;
+
+struct Line {
+    qint64 id = 0;
+    QString src, sp, th, by, kind; // kind: "memory: exact" / "near" / "template", "translated", "refined", "edited", "error"
+    double ocrMs = 0, firstMs = -1, doneMs = -1;
+    qint64 at = 0;
+    bool final = false;
+};
+
+class Pipeline : public QObject {
+    Q_OBJECT
+public:
+    Pipeline(Memory *memory, QNetworkAccessManager *net, QObject *parent = nullptr);
+    ~Pipeline() override;
+
+    void setSettings(const Settings &s);
+    void setProfile(const Profile &p);
+    const Profile &profile() const { return m_profile; }
+
+    bool start(FrameSource *source, QString *why); // source is not owned
+    void stop();
+    bool running() const { return m_source != nullptr; }
+
+    // the parts, also for tests
+    void onGrab(const QImage &dialogue, const QImage &speaker, qint64 ms);
+    void onText(const QString &dialogue, const QString &speaker, qint64 seq, double ocrMs, bool stable);
+
+    void retranslate();                                   // the line on screen again, with the better translator
+    void edit(qint64 lineId, const QString &th);          // a person's translation: kept as the best one
+    const QVector<Line> &lines() const { return m_lines; } // the history (newest last)
+
+signals:
+    void showText(const QString &th, const QString &en, const QString &sp, bool final);
+    void hideText();
+    void lineChanged(const Line &line);
+    void read(const QString &en, const QString &sp, double ms); // every OCR read (for the live view)
+    void status(const QString &s);
+
+private:
+    void ask(bool stable);
+    void tick();
+    void present(const QString &en, const QString &sp, const QString &th, const QString &kind, double ocrMs);
+    void translate(const QString &en, const QString &sp, double ocrMs, bool refineOnly);
+    void commit(Line &l, const QString &th, const QString &by, const QString &kind);
+    TranslateRequest request(const QString &en, const QString &sp) const;
+    Line *line(qint64 id);
+    void emitLine(const Line &l);
+    void cancelJobs();
+    void settle(); // the line being translated is left: what it has is kept, else it's marked skipped
+
+    Memory *m_memory;
+    QNetworkAccessManager *m_net;
+    Settings m_set;
+    Profile m_profile;
+    QPointer<FrameSource> m_source;
+    Ocr *m_ocr = nullptr;
+
+    // watching the areas
+    QVector<uchar> m_sig;
+    QImage m_d, m_s;
+    bool m_dirty = false;
+    qint64 m_lastChange = 0, m_lastAsk = 0, m_seq = 0;
+    QHash<qint64, bool> m_seqStable;
+    QTimer m_tick;
+    QElapsedTimer m_clock;
+
+    // the line now
+    struct Current {
+        qint64 id = 0;
+        QString key, en, sp;
+        QSet<quint32> grams;
+        bool active = false;
+    } m_cur;
+    QString m_waitKey; // a line read once, waiting for a second read that agrees (when not eager)
+    QTimer m_hide;
+    QPointer<TranslateJob> m_fastJob, m_refineJob;
+
+    QVector<Turn> m_turns; // the conversation sent with each line (only added to, trimmed in jumps)
+    QVector<Line> m_lines;
+    qint64 m_nextId = 1;
+};

@@ -1,0 +1,55 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['packs/**', '**.md']
+  pull_request:
+    paths-ignore: ['packs/**', '**.md']
+  workflow_dispatch:
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt
+        run: sudo apt-get update && sudo apt-get install -y qt6-base-dev qt6-multimedia-dev libqt6sql6-sqlite ninja-build cmake
+      - name: Build and test
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          QT_QPA_PLATFORM=offscreen ./build/hermes_tests
+
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - name: Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          modules: qtmultimedia
+          cache: true
+      - uses: ilammy/msvc-dev-cmd@v1
+      - name: Build
+        shell: pwsh
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          $env:QT_QPA_PLATFORM = 'offscreen'
+          .\build\hermes_tests.exe
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "Hermes"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item build\Hermes.exe $out
+          windeployqt --release --no-translations "$out\Hermes.exe"
+          Copy-Item README.md $out
+          Compress-Archive "$out\*" Hermes-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Hermes-windows-x64
+          path: Hermes-windows-x64.zip

@@ -1,0 +1,58 @@
+#pragma once
+// The translation on screen: a see-through window above everything (the mouse goes through it,
+// and screen capture — Hermes' own included — doesn't see it), placed by the original's area.
+
+#include "config.h"
+
+#include <QPointer>
+#include <QTimer>
+#include <QWidget>
+
+class QScreen;
+
+// what's drawn (also in the capture-card window)
+struct SubtitleLook {
+    QString font;
+    int px = 30;
+    QColor color = Qt::white, outline = Qt::black;
+    int bgOpacity = 55;
+    bool showEnglish = false;
+    static SubtitleLook from(const Settings &s);
+};
+
+class SubtitlePainter {
+public:
+    // the height the text needs at this width
+    static int height(const SubtitleLook &look, int width, const QString &th, const QString &en, const QString &sp);
+    static void paint(QPainter &p, const QRect &r, const SubtitleLook &look, const QString &th, const QString &en, const QString &sp, bool final);
+};
+
+class Overlay : public QWidget {
+    Q_OBJECT
+public:
+    explicit Overlay(QWidget *parent = nullptr);
+    void setLook(const SubtitleLook &look, const QString &place);
+    // the original's area: a screen's pixels from its top-left
+    void setArea(QScreen *screen, const QRect &area);
+    void setEnabledByUser(bool on); // the hotkey: shown or not
+    bool enabledByUser() const { return m_userOn; }
+
+public slots:
+    void showText(const QString &th, const QString &en, const QString &sp, bool final);
+    void hideText();
+
+protected:
+    void paintEvent(QPaintEvent *) override;
+    void showEvent(QShowEvent *) override;
+
+private:
+    void place();
+    void makeNative();
+    SubtitleLook m_look;
+    QString m_place = QStringLiteral("below");
+    QPointer<QScreen> m_screen;
+    QRect m_area;
+    QString m_th, m_en, m_sp;
+    bool m_final = true, m_userOn = true, m_has = false;
+    QTimer m_topmost;
+};

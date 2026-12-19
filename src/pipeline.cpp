@@ -1,0 +1,398 @@
+#include "pipeline.h"
+#include "capture.h"
+#include "ocr.h"
+#include "textkey.h"
+
+#include <QDateTime>
+#include <QNetworkAccessManager>
+
+static int letters(const QString &s)
+{
+    int n = 0;
+    for (QChar c : s)
+        n += c.isLetter();
+    return n;
+}
+
+// a small grey copy of the picture, to see whether it changed
+static QVector<uchar> signature(const QImage &img, int maxW = 192, int maxH = 48)
+{
+    QVector<uchar> out;
+    if (img.isNull())
+        return out;
+    const QImage s = img.scaled(std::min(maxW, img.width()), std::min(maxH, img.height()), Qt::IgnoreAspectRatio, Qt::FastTransformation)
+                         .convertToFormat(QImage::Format_Grayscale8);
+    out.reserve(s.width() * s.height() + 2);
+    out.append(uchar(s.width()));
+    out.append(uchar(s.height()));
+    for (int y = 0; y < s.height(); ++y)
+        out.append(QVector<uchar>(s.constScanLine(y), s.constScanLine(y) + s.width()));
+    return out;
+}
+
+static bool changed(const QVector<uchar> &a, const QVector<uchar> &b)
+{
+    if (a.size() != b.size())
+        return true;
+    int n = 0;
+    for (qsizetype i = 2; i < a.size(); ++i)
+        n += std::abs(int(a[i]) - int(b[i])) > 24;
+    return n >= 3;
+}
+
+Pipeline::Pipeline(Memory *memory, QNetworkAccessManager *net, QObject *parent) : QObject(parent), m_memory(memory), m_net(net)
+{
+    m_clock.start();
+    m_tick.setInterval(8);
+    connect(&m_tick, &QTimer::timeout, this, &Pipeline::tick);
+    m_hide.setSingleShot(true);
+    connect(&m_hide, &QTimer::timeout, this, [this] {
+        m_cur.active = false;
+        m_cur.key.clear();
+        m_cur.grams.clear();
+        m_waitKey.clear();
+        emit hideText();
+    });
+}
+
+Pipeline::~Pipeline() { stop(); }
+
+void Pipeline::setSettings(const Settings &s)
+{
+    const bool warm = s.fast.model != m_set.fast.model || s.fast.url != m_set.fast.url || s.fast.kind != m_set.fast.kind;
+    m_set = s;
+    if (warm)
+        Translators::warm(m_set.fast, request({}, {}), m_net);
+}
+
+void Pipeline::setProfile(const Profile &p)
+{
+    const bool other = p.slug() != m_profile.slug();
+    m_profile = p;
+    m_profile.ctx.name = p.name;
+    if (other) {
+        m_turns.clear();
+        m_memory->setGame(p.slug());
+        Translators::warm(m_set.fast, request({}, {}), m_net);
+    }
+    if (m_source)
+        m_source->setAreas({p.dialogue, p.speaker});
+}
+
+bool Pipeline::start(FrameSource *source, QString *why)
+{
+    stop();
+    if (m_profile.dialogue.isEmpty()) {
+        *why = tr("Pick where the original text is first (Pick areas).");
+        return false;
+    }
+    m_source = source;
+    m_source->setAreas({m_profile.dialogue, m_profile.speaker});
+    connect(m_source, &FrameSource::grabbed, this, &Pipeline::onGrab);
+    connect(m_source, &FrameSource::failed, this, [this](const QString &w) { emit status(w); });
+    if (!m_ocr) {
+        m_ocr = new Ocr(this);
+        connect(m_ocr, &Ocr::done, this, [this](const QString &d, const QString &s, qint64 seq, double ms) {
+            const bool stable = m_seqStable.take(seq);
+            onText(d, s, seq, ms, stable);
+        });
+        connect(m_ocr, &Ocr::failed, this, [this](const QString &w) { emit status(w); });
+    }
+    if (!m_source->start(why)) {
+        disconnect(m_source, nullptr, this, nullptr);
+        m_source = nullptr;
+        return false;
+    }
+    m_sig.clear();
+    m_dirty = false;
+    m_tick.start();
+    Translators::warm(m_set.fast, request({}, {}), m_net);
+    emit status(tr("Watching (%1)").arg(m_source->name()));
+    return true;
+}
+
+void Pipeline::stop()
+{
+    m_tick.stop();
+    if (m_source) {
+        disconnect(m_source, nullptr, this, nullptr);
+        m_source->stop();
+        m_source = nullptr;
+    }
+    cancelJobs();
+    m_hide.stop();
+    if (m_cur.active)
+        emit hideText();
+    m_cur = {};
+}
+
+void Pipeline::onGrab(const QImage &dialogue, const QImage &speaker, qint64)
+{
+    QVector<uchar> sig = signature(dialogue);
+    if (!speaker.isNull())
+        sig += signature(speaker, 96, 24);
+    m_d = dialogue;
+    m_s = speaker;
+    if (m_sig.isEmpty() || changed(sig, m_sig)) {
+        m_sig = sig;
+        m_lastChange = m_clock.elapsed();
+        m_dirty = true;
+    }
+}
+
+void Pipeline::tick()
+{
+    if (!m_dirty || !m_ocr)
+        return;
+    const qint64 now = m_clock.elapsed();
+    if (now - m_lastChange >= m_set.stableMs) {
+        ask(true);
+        m_dirty = false;
+    } else if (now - m_lastAsk >= m_set.maxWaitMs) {
+        ask(false); // video moving behind the text: read anyway, the text decides
+    }
+}
+
+void Pipeline::ask(bool stable)
+{
+    m_lastAsk = m_clock.elapsed();
+    ++m_seq;
+    m_seqStable[m_seq] = stable;
+    if (m_seqStable.size() > 64)
+        m_seqStable.clear();
+    m_ocr->request(m_d, m_s, m_set.ocrScale, m_seq);
+}
+
+void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, double ocrMs, bool stable)
+{
+    const QString en = textkey::clean(dialogue);
+    QString sp = textkey::clean(speaker);
+    while (sp.endsWith(u':'))
+        sp.chop(1);
+    emit read(en, sp, ocrMs);
+    if (letters(en) < 2) { // nothing there: the translation goes once it's been gone a moment
+        if (m_cur.active && !m_hide.isActive())
+            m_hide.start(m_set.holdMs);
+        return;
+    }
+    m_hide.stop();
+    const textkey::Key k = textkey::key(en, m_profile.ctx.player);
+    const QSet<quint32> grams = textkey::trigrams(k.exact);
+    if (m_cur.active && (k.exact == m_cur.key || (k.exact.size() >= 12 && textkey::similarity(grams, m_cur.grams) >= 0.92)))
+        return; // the same line (OCR read it a little differently)
+    // a new line: from memory if it's there
+    if (m_set.useMemory)
+        if (auto hit = m_memory->find(en, sp, m_profile.ctx.player, m_set.fuzzyMin)) {
+            settle();
+            cancelJobs();
+            m_cur = {0, k.exact, en, sp, grams, true};
+            m_waitKey.clear();
+            m_memory->used(en, sp, m_profile.ctx.player);
+            present(en, sp, hit->th, QStringLiteral("memory: ") + hit->kind, ocrMs);
+            return;
+        }
+    // not eager: a second read must agree first (unless the picture had stopped changing)
+    if (!m_set.eager && !stable && k.exact != m_waitKey) {
+        m_waitKey = k.exact;
+        return;
+    }
+    m_waitKey.clear();
+    settle();
+    m_cur = {0, k.exact, en, sp, grams, true};
+    translate(en, sp, ocrMs, false);
+}
+
+TranslateRequest Pipeline::request(const QString &en, const QString &sp) const
+{
+    TranslateRequest r;
+    r.ctx = m_profile.ctx;
+    r.ctx.name = m_profile.name;
+    r.history = m_turns;
+    r.src = en;
+    r.sp = sp;
+    return r;
+}
+
+Line *Pipeline::line(qint64 id)
+{
+    for (qsizetype i = m_lines.size() - 1; i >= 0; --i)
+        if (m_lines[i].id == id)
+            return &m_lines[i];
+    return nullptr;
+}
+
+void Pipeline::emitLine(const Line &l) { emit lineChanged(l); }
+
+void Pipeline::cancelJobs()
+{
+    for (QPointer<TranslateJob> *j : {&m_fastJob, &m_refineJob})
+        if (*j) {
+            (*j)->cancel();
+            (*j)->deleteLater();
+            *j = nullptr;
+        }
+}
+
+void Pipeline::settle()
+{
+    Line *l = line(m_cur.id);
+    if (!l || l->final)
+        return;
+    if (!l->th.isEmpty())
+        commit(*l, l->th, l->by, QStringLiteral("translated")); // the fast one's line; the better one won't come now
+    else {
+        l->kind = QStringLiteral("skipped");
+        emitLine(*l);
+    }
+}
+
+void Pipeline::present(const QString &en, const QString &sp, const QString &th, const QString &kind, double ocrMs)
+{
+    Line l;
+    l.id = m_nextId++;
+    l.src = en;
+    l.sp = sp;
+    l.th = th;
+    l.by = QStringLiteral("memory");
+    l.kind = kind;
+    l.ocrMs = ocrMs;
+    l.firstMs = l.doneMs = 0;
+    l.at = QDateTime::currentMSecsSinceEpoch();
+    l.final = true;
+    m_cur.id = l.id;
+    m_lines.append(l);
+    if (m_lines.size() > 2000)
+        m_lines.remove(0, 500);
+    // the conversation keeps going with it
+    m_turns.append({en, sp, th});
+    if (m_turns.size() > 2 * std::max(1, m_set.historyLines))
+        m_turns.remove(0, m_turns.size() - m_set.historyLines);
+    emit showText(th, en, sp, true);
+    emitLine(l);
+}
+
+void Pipeline::translate(const QString &en, const QString &sp, double ocrMs, bool refineOnly)
+{
+    cancelJobs();
+    Line l;
+    l.id = m_nextId++;
+    l.src = en;
+    l.sp = sp;
+    l.ocrMs = ocrMs;
+    l.at = QDateTime::currentMSecsSinceEpoch();
+    l.kind = QStringLiteral("translating");
+    m_cur.id = l.id;
+    m_lines.append(l);
+    emitLine(l);
+    if (!refineOnly)
+        emit showText(QString(), en, sp, false);
+    const TranslateRequest req = request(en, sp);
+    const qint64 id = l.id;
+    const bool haveRefine = m_set.refine.valid();
+    const TranslatorConfig &fastCfg = refineOnly && haveRefine ? m_set.refine : m_set.fast;
+    if (!fastCfg.valid()) {
+        emit status(tr("No translator set up (Translators tab)."));
+        return;
+    }
+    auto *fast = Translators::start(fastCfg, req, m_net, this);
+    m_fastJob = fast;
+    const QString fastBy = fastCfg.label();
+    connect(fast, &TranslateJob::partial, this, [this, id](const QString &t) {
+        if (id == m_cur.id && m_cur.active)
+            emit showText(t, m_cur.en, m_cur.sp, false);
+    });
+    connect(fast, &TranslateJob::done, this, [this, id, fast, fastBy, haveRefine, refineOnly](const QString &t, const QString &err) {
+        Line *l = line(id);
+        fast->deleteLater();
+        if (!l || l->final)
+            return; // the better one came first
+        l->firstMs = fast->firstMs();
+        l->doneMs = double(QDateTime::currentMSecsSinceEpoch() - l->at);
+        if (!err.isEmpty() || t.isEmpty()) {
+            emit status(fastBy + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
+            if (!m_refineJob) {
+                l->kind = QStringLiteral("error");
+                emitLine(*l);
+            }
+            return;
+        }
+        const bool refining = haveRefine && !refineOnly && m_refineJob;
+        if (id == m_cur.id && m_cur.active)
+            emit showText(t, m_cur.en, m_cur.sp, !refining);
+        if (refining) { // shown now; the better one replaces it (and is the one kept)
+            l->th = t;
+            l->by = fastBy;
+            l->kind = QStringLiteral("translated");
+            emitLine(*l);
+            return;
+        }
+        commit(*l, t, fastBy, refineOnly ? QStringLiteral("refined") : QStringLiteral("translated"));
+    });
+    if (haveRefine && !refineOnly) {
+        auto *ref = Translators::start(m_set.refine, req, m_net, this);
+        m_refineJob = ref;
+        const QString refBy = m_set.refine.label();
+        connect(ref, &TranslateJob::done, this, [this, id, ref, refBy](const QString &t, const QString &err) {
+            Line *l = line(id);
+            ref->deleteLater();
+            if (!l || l->kind == QStringLiteral("edited"))
+                return;
+            if (!err.isEmpty() || t.isEmpty()) {
+                emit status(refBy + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
+                if (!l->th.isEmpty())
+                    commit(*l, l->th, l->by, QStringLiteral("translated"));
+                return;
+            }
+            if (id == m_cur.id && m_cur.active)
+                emit showText(t, m_cur.en, m_cur.sp, true);
+            commit(*l, t, refBy, QStringLiteral("refined"));
+        });
+    }
+}
+
+void Pipeline::commit(Line &l, const QString &th, const QString &by, const QString &kind)
+{
+    l.th = th;
+    l.by = by;
+    l.kind = kind;
+    l.final = true;
+    if (l.doneMs < 0)
+        l.doneMs = double(QDateTime::currentMSecsSinceEpoch() - l.at);
+    m_memory->add(l.src, l.sp, th, by, false, m_profile.ctx.player);
+    // the conversation: added to (so the AI can keep what it read), trimmed only now and then
+    bool replaced = false;
+    if (!m_turns.isEmpty() && m_turns.last().src == l.src) {
+        m_turns.last().th = th;
+        replaced = true;
+    }
+    if (!replaced)
+        m_turns.append({l.src, l.sp, th});
+    if (m_turns.size() > 2 * std::max(1, m_set.historyLines))
+        m_turns.remove(0, m_turns.size() - m_set.historyLines);
+    emitLine(l);
+}
+
+void Pipeline::retranslate()
+{
+    if (!m_cur.active || m_cur.en.isEmpty())
+        return;
+    translate(m_cur.en, m_cur.sp, 0, true);
+}
+
+void Pipeline::edit(qint64 lineId, const QString &th)
+{
+    Line *l = line(lineId);
+    if (!l || th.trimmed().isEmpty())
+        return;
+    l->th = th.trimmed();
+    l->by = QStringLiteral("person");
+    l->kind = QStringLiteral("edited");
+    l->final = true;
+    m_memory->add(l->src, l->sp, l->th, QStringLiteral("person"), true, m_profile.ctx.player);
+    for (auto &t : m_turns)
+        if (t.src == l->src)
+            t.th = l->th;
+    if (lineId == m_cur.id && m_cur.active)
+        emit showText(l->th, m_cur.en, m_cur.sp, true);
+    emitLine(*l);
+}

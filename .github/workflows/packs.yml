@@ -1,0 +1,19 @@
+name: packs
+
+# Pull requests that add or change translations: the files are checked before they're taken.
+on:
+  pull_request:
+    paths: ['packs/**']
+  push:
+    branches: [main]
+    paths: ['packs/**']
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python scripts/check_packs.py packs
