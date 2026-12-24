@@ -118,8 +118,7 @@ public:
             m_thread = nullptr;
         }
         m_dup.Reset();
-        m_stagings[0].Reset();
-        m_stagings[1].Reset();
+        m_staging.Reset();
     }
 
 private:
