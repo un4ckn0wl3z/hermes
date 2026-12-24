@@ -1,5 +1,6 @@
 #include "voice.h"
 #include "textkey.h"
+#include "voicesetup.h"
 
 #include <QCryptographicHash>
 #include <QDateTime>
@@ -150,7 +151,7 @@ Voice::~Voice()
 
 void Voice::setSettings(const Settings &s)
 {
-    const bool other = s.voicePython != m_set.voicePython || s.voiceUrl != m_set.voiceUrl;
+    const bool other = s.voiceEngine != m_set.voiceEngine || s.voiceRoot != m_set.voiceRoot || s.voicePython != m_set.voicePython || s.voiceUrl != m_set.voiceUrl;
     const bool off = m_set.voiceOn && !s.voiceOn;
     m_set = s;
     if (off)
@@ -168,14 +169,22 @@ void Voice::setProfile(const Profile &p)
 
 // ------------------------------------------------------------------ the server
 
+QString Voice::root() const { return m_set.voiceRoot.isEmpty() ? VoiceSetup::defaultRoot() : m_set.voiceRoot; }
+
 void Voice::startServer()
 {
     if (m_proc)
         return;
-    if (m_set.voicePython.isEmpty()) {
+    if (m_set.voiceEngine == QStringLiteral("url")) {
         m_health.start(); // someone else runs it: only see whether it's there
         return;
     }
+    const bool own = m_set.voiceEngine == QStringLiteral("own");
+    if (own ? !VoiceSetup::installed(root()) : m_set.voicePython.isEmpty()) {
+        emit status(own ? QStringLiteral("ยังไม่ได้ติดตั้งตัวสร้างเสียง — แท็บเสียง → ติดตั้ง") : QStringLiteral("ยังไม่ได้เลือก Python ที่ลง voxcpm ไว้"));
+        return;
+    }
+    const QString python = own ? VoiceSetup::python(root()) : m_set.voicePython;
     QFile in(QStringLiteral(":/hermes_voice.py"));
     const QString script = store::dir() + QStringLiteral("/hermes_voice.py");
     QSaveFile out(script);
@@ -185,18 +194,18 @@ void Voice::startServer()
     }
     auto *p = new QProcess(this);
     m_proc = p;
-    QProcessEnvironment env = QProcessEnvironment::systemEnvironment();
+    QProcessEnvironment env = own ? VoiceSetup::environment(root()) : QProcessEnvironment::systemEnvironment();
     env.insert(QStringLiteral("PYTHONUTF8"), QStringLiteral("1"));
     p->setProcessEnvironment(env);
     p->setProcessChannelMode(QProcess::MergedChannels);
     p->setStandardOutputFile(store::dir() + QStringLiteral("/voice.log"));
-    connect(p, &QProcess::errorOccurred, this, [this, p](QProcess::ProcessError e) {
+    connect(p, &QProcess::errorOccurred, this, [this, p, python](QProcess::ProcessError e) {
         if (e != QProcess::FailedToStart || p != m_proc)
             return;
         m_health.stop();
         m_proc = nullptr;
         p->deleteLater();
-        emit status(QStringLiteral("เปิด Python ไม่ได้: ") + m_set.voicePython);
+        emit status(QStringLiteral("เปิด Python ไม่ได้: ") + python);
     });
     connect(p, &QProcess::finished, this, [this, p] {
         p->deleteLater();
@@ -206,8 +215,8 @@ void Voice::startServer()
         m_proc = nullptr;
         emit status(QStringLiteral("ตัวสร้างเสียงปิดเอง — ดูสาเหตุใน %1/voice.log").arg(store::dir()));
     });
-    p->start(m_set.voicePython, {script, QStringLiteral("--port"), QString::number(QUrl(m_set.voiceUrl).port(8777)), QStringLiteral("--with-parent")});
-    emit status(QStringLiteral("กำลังโหลดตัวสร้างเสียง… (ครั้งแรกโหลดโมเดลหลาย GB)"));
+    p->start(python, {script, QStringLiteral("--port"), QString::number(QUrl(m_set.voiceUrl).port(8777)), QStringLiteral("--with-parent")});
+    emit status(QStringLiteral("กำลังโหลดตัวสร้างเสียง…"));
     m_health.start();
 }
 
@@ -238,7 +247,7 @@ void Voice::checkHealth()
         if (r->error() != QNetworkReply::NoError) {
             if (!m_proc) {
                 m_health.stop();
-                emit status(QStringLiteral("ไม่มีตัวสร้างเสียงที่ %1 — เลือก python.exe ที่ลง voxcpm ไว้").arg(m_set.voiceUrl));
+                emit status(QStringLiteral("ไม่มีตัวสร้างเสียงที่ %1").arg(m_set.voiceUrl));
             }
             return; // still starting
         }

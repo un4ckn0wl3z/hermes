@@ -126,6 +126,9 @@ void Settings::load()
     voiceOn = s.value("voiceOn", d.voiceOn).toBool();
     voicePython = s.value("voicePython").toString();
     voiceUrl = s.value("voiceUrl", d.voiceUrl).toString();
+    // 0.3.0 had no choice: a Python set there, or another address, goes on being used
+    voiceEngine = s.value("voiceEngine", !voicePython.isEmpty() ? QStringLiteral("python") : voiceUrl != d.voiceUrl ? QStringLiteral("url") : d.voiceEngine).toString();
+    voiceRoot = s.value("voiceRoot").toString();
     voiceNoName = s.value("voiceNoName").toString();
     voiceCut = s.value("voiceCut", d.voiceCut).toBool();
     voiceVolume = s.value("voiceVolume", d.voiceVolume).toInt();
@@ -170,6 +173,8 @@ void Settings::save() const
     s.setValue("checkUpdates", checkUpdates);
     s.setValue("skipVersion", skipVersion);
     s.setValue("voiceOn", voiceOn);
+    s.setValue("voiceEngine", voiceEngine);
+    s.setValue("voiceRoot", voiceRoot);
     s.setValue("voicePython", voicePython);
     s.setValue("voiceUrl", voiceUrl);
     s.setValue("voiceNoName", voiceNoName);

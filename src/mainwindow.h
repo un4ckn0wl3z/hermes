@@ -3,6 +3,7 @@
 #include "config.h"
 #include "pipeline.h"
 #include "voice.h"
+#include "voicesetup.h"
 
 #include <QMainWindow>
 #include <QPointer>
@@ -47,6 +48,8 @@ private:
     QWidget *buildLook();
     QWidget *buildVoice();
     QWidget *buildHistory();
+    void voiceEngineToUi();
+    QString voiceRoot() const;
     void voicesToUi();
     void uiToVoices(); // the table → the list, saved
     void setCharVoice(int row, const QString &voice);
@@ -97,6 +100,7 @@ private:
     Overlay *m_overlay;
     QPointer<DeviceWindow> m_device;
     Voice *m_voice;
+    VoiceSetup *m_voiceSetup;
     QMediaPlayer *m_voicePlayer = nullptr;
     QAudioOutput *m_voiceOut = nullptr;
     QString m_voiceNext; // said after the one playing (when a new line doesn't cut it off)
@@ -141,7 +145,11 @@ private:
     QCheckBox *m_voiceOn, *m_voiceCut;
     QTableWidget *m_voiceTable;
     QComboBox *m_voiceNoName;
+    QComboBox *m_voiceEngine;
     QLineEdit *m_voicePython, *m_voiceUrl;
+    QWidget *m_voiceOwnRow, *m_voicePyRow;
+    QPushButton *m_voiceInstall, *m_voiceMove, *m_voiceRemove;
+    QLabel *m_voiceEngineInfo;
     QSlider *m_voiceVolume;
     QPushButton *m_voiceAhead;
     QLabel *m_voiceStatus;

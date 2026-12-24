@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Hermes VERSION 0.3.0 LANGUAGES CXX)
+project(Hermes VERSION 0.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -17,6 +17,7 @@ set(CORE
   src/pipeline.h src/pipeline.cpp
   src/gameinfo.h src/gameinfo.cpp
   src/voice.h src/voice.cpp
+  src/voicesetup.h src/voicesetup.cpp
 )
 if(WIN32)
   list(APPEND CORE src/ocr_win.cpp)

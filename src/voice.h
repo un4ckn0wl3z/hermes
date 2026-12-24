@@ -41,7 +41,7 @@ public:
     void setProfile(const Profile &p);
     void setVoices(const QList<VoiceProfile> &v) { m_voices = v; }
 
-    void startServer(); // Hermes' own, when a Python is set; else the one at the address is used
+    void startServer(); // run by Hermes, or (engine "url") the one at the address is used
     void stopServer();
 
     void say(const QString &th, const QString &speaker);
@@ -64,6 +64,7 @@ private:
         QString text, style, sample, out;
         bool operator==(const Job &o) const { return out == o.out; }
     };
+    QString root() const;
     Job job(const VoiceProfile &v, const QString &text) const;
     QNetworkReply *ask(const Job &j);
     QString keep(QNetworkReply *r, const Job &j); // the sound saved; else why not
