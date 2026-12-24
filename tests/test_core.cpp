@@ -7,6 +7,7 @@
 #include "textkey.h"
 #include "translators.h"
 #include "voice.h"
+#include "voicesetup.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -389,6 +390,7 @@ private slots:
         QNetworkAccessManager net;
         Voice v(&net);
         Settings s;
+        s.voiceEngine = QStringLiteral("url");
         s.voiceUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.port());
         v.setSettings(s);
         v.setVoices({{"hero", "m", "calm", "a.wav"}});
@@ -432,6 +434,54 @@ private slots:
         v.say(run + QStringLiteral("ข"), "Joel");
         QCOMPARE(play.size(), 5);
         QCOMPARE(srv.asked.size(), before);
+    }
+
+    void voiceEngineOfItsOwn()
+    {
+        qputenv("PYTHONPATH", "/somewhere");
+        qputenv("PIP_INDEX_URL", "http://elsewhere");
+        QTemporaryDir dir;
+        const QString root = dir.filePath("engine");
+        const QProcessEnvironment e = VoiceSetup::environment(root);
+        QVERIFY(!e.contains("PYTHONPATH")); // the PC's own Python settings stay out
+        QVERIFY(!e.contains("PIP_INDEX_URL"));
+        QCOMPARE(e.value("PYTHONNOUSERSITE"), QStringLiteral("1"));
+        QCOMPARE(QDir::fromNativeSeparators(e.value("HF_HOME")), root + QStringLiteral("/models"));
+        qunsetenv("PYTHONPATH");
+        qunsetenv("PIP_INDEX_URL");
+        QVERIFY(!VoiceSetup::installed(root));
+
+        // what's downloaded isn't what it should be: not used
+        FakeVoice srv;
+        QNetworkAccessManager net;
+        VoiceSetup::Parts p;
+        p.uvUrl = QStringLiteral("http://127.0.0.1:%1/uv").arg(srv.port());
+        p.needBytes = 0;
+        VoiceSetup s(&net, p);
+        QSignalSpy end(&s, &VoiceSetup::finished);
+        s.start(root);
+        QVERIFY(end.wait(3000));
+        QCOMPARE(end.last().at(0).toBool(), false);
+        QVERIFY(end.last().at(1).toString().contains(QStringLiteral("sha256")));
+        QVERIFY(!QFile::exists(root + QStringLiteral("/uv/download")));
+        s.start(root); // stopped by the person: no reason given
+        s.cancel();
+        QCOMPARE(end.last().at(1).toString(), QString());
+        QVERIFY(!s.running());
+        p.needBytes = std::numeric_limits<qint64>::max();
+        VoiceSetup big(&net, p);
+        QSignalSpy no(&big, &VoiceSetup::finished);
+        big.start(root);
+        QCOMPARE(no.size(), 1); // no room: told before anything is fetched
+
+        // taking it out leaves what isn't Hermes'
+        QVERIFY(QDir().mkpath(root + QStringLiteral("/env/x")));
+        QFile mine(root + QStringLiteral("/mine.txt"));
+        QVERIFY(mine.open(QIODevice::WriteOnly));
+        mine.close();
+        QVERIFY(VoiceSetup::remove(root));
+        QVERIFY(!QDir(root + QStringLiteral("/env")).exists());
+        QVERIFY(mine.exists());
     }
 
     void tidyAnswers()

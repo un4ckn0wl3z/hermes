@@ -20,6 +20,7 @@
 #include <QNetworkRequest>
 #include <QDesktopServices>
 #include <QDialog>
+#include <QDir>
 #include <QDoubleSpinBox>
 #include <QFile>
 #include <QFileDialog>
@@ -77,6 +78,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
     m_set.load();
     m_igdb = new Igdb(m_net, this);
     m_voice = new Voice(m_net, this);
+    m_voiceSetup = new VoiceSetup(m_net, this);
     m_voices = voices::load();
     m_voice->setVoices(m_voices);
 
@@ -160,6 +162,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
 MainWindow::~MainWindow()
 {
     m_pipe->stop();
+    delete m_voiceSetup;
     delete m_voice; // and its server: the card's memory is free again
     delete m_source;
     delete m_overlay;
@@ -1111,18 +1114,39 @@ QWidget *MainWindow::buildVoice()
     f->addRow(note(QStringLiteral("เสียงที่สร้างแล้วเก็บไว้ เล่นได้ทันทีครั้งต่อไป (สูงสุด 4 GB). สร้างล่วงหน้าตอนไม่ได้เล่นเกม — ใช้การ์ดจอเต็มที่")));
     v->addWidget(o);
 
-    auto *s = new QGroupBox(QStringLiteral("ตัวสร้างเสียง (VoxCPM2 ในเครื่อง — ใช้ VRAM ราว 8 GB)"));
+    auto *s = new QGroupBox(QStringLiteral("ตัวสร้างเสียง (VoxCPM2 — การ์ด NVIDIA, ใช้ VRAM ราว 8 GB)"));
     auto *sf = new QFormLayout(s);
+    m_voiceEngine = new QComboBox;
+    m_voiceEngine->addItem(QStringLiteral("ของ Hermes เอง (แยกจาก Python ของเครื่อง)"), QStringLiteral("own"));
+    m_voiceEngine->addItem(QStringLiteral("Python ที่ลง voxcpm ไว้เอง"), QStringLiteral("python"));
+    m_voiceEngine->addItem(QStringLiteral("รันอยู่แล้ว / เครื่องอื่นในบ้าน"), QStringLiteral("url"));
+    sf->addRow(QStringLiteral("ใช้"), m_voiceEngine);
+    m_voiceOwnRow = new QWidget;
+    auto *ov = new QVBoxLayout(m_voiceOwnRow);
+    ov->setContentsMargins(0, 0, 0, 0);
+    m_voiceEngineInfo = note({});
+    ov->addWidget(m_voiceEngineInfo);
+    auto *orow = new QHBoxLayout;
+    m_voiceInstall = new QPushButton;
+    m_voiceMove = new QPushButton(QStringLiteral("ที่เก็บ…"));
+    m_voiceRemove = new QPushButton(QStringLiteral("ถอนออก"));
+    for (QPushButton *b : {m_voiceInstall, m_voiceMove, m_voiceRemove})
+        orow->addWidget(b);
+    orow->addStretch();
+    ov->addLayout(orow);
+    sf->addRow(m_voiceOwnRow);
     m_voicePython = new QLineEdit;
     m_voicePython->setPlaceholderText(QStringLiteral("python.exe ที่ลง voxcpm ไว้ เช่น C:\\voice\\Scripts\\python.exe — Hermes เปิดและปิดให้เอง"));
+    m_voicePyRow = new QWidget;
     auto *browse = new QPushButton(QStringLiteral("เลือก…"));
-    auto *pr = new QHBoxLayout;
+    auto *pr = new QHBoxLayout(m_voicePyRow);
+    pr->setContentsMargins(0, 0, 0, 0);
     pr->addWidget(m_voicePython, 1);
     pr->addWidget(browse);
     m_voiceUrl = new QLineEdit;
-    sf->addRow(QStringLiteral("Python"), pr);
+    sf->addRow(QStringLiteral("Python"), m_voicePyRow);
     sf->addRow(QStringLiteral("ที่อยู่"), m_voiceUrl);
-    sf->addRow(note(QStringLiteral("รันบนเครื่องอื่นในบ้าน: เว้น Python ว่าง แล้วใส่ที่อยู่ของเครื่องนั้น (วิธีรันอยู่ใน scripts/hermes_voice.py)")));
+    sf->addRow(note(QStringLiteral("เครื่องอื่นในบ้าน: ใส่ที่อยู่ของเครื่องนั้น เช่น http://192.168.1.20:8777 (วิธีรันอยู่ใน scripts/hermes_voice.py)")));
     v->addWidget(s);
     v->addStretch();
 
@@ -1143,6 +1167,56 @@ QWidget *MainWindow::buildVoice()
         }
     });
     connect(m_voiceCut, &QCheckBox::toggled, this, changed);
+    connect(m_voiceEngine, &QComboBox::currentIndexChanged, this, [this, changed] {
+        changed();
+        voiceEngineToUi();
+    });
+    connect(m_voiceInstall, &QPushButton::clicked, this, [this] {
+        if (m_voiceSetup->running()) {
+            m_voiceSetup->cancel();
+            return;
+        }
+#ifdef _WIN32
+        if (!QFile::exists(qEnvironmentVariable("SystemRoot", QStringLiteral("C:\\Windows")) + QStringLiteral("\\System32\\nvcuda.dll"))) {
+            m_voiceEngineInfo->setText(QStringLiteral("ไม่พบไดรเวอร์ NVIDIA ในเครื่องนี้ — ตัวสร้างเสียงต้องใช้การ์ด NVIDIA"));
+            return;
+        }
+#endif
+        if (QMessageBox::question(this, QStringLiteral("ติดตั้งตัวสร้างเสียง"),
+                                  QStringLiteral("โหลด Python, PyTorch, VoxCPM และโมเดลเสียง (รวมหลาย GB ต้องมีที่ว่างราว 20 GB) ไว้ที่\n%1\n\nไม่แตะ Python ของเครื่อง หยุดแล้วทำต่อทีหลังได้")
+                                      .arg(QDir::toNativeSeparators(voiceRoot()))) != QMessageBox::Yes)
+            return;
+        m_voiceSetup->start(voiceRoot());
+        if (m_voiceSetup->running())
+            voiceEngineToUi();
+    });
+    connect(m_voiceMove, &QPushButton::clicked, this, [this, changed] {
+        const QString d = QFileDialog::getExistingDirectory(this, QStringLiteral("เก็บตัวสร้างเสียงไว้ใน"), QFileInfo(voiceRoot()).path());
+        if (d.isEmpty())
+            return;
+        m_set.voiceRoot = QDir::cleanPath(d) + QStringLiteral("/Hermes-voice-engine"); // a folder of its own inside the one chosen
+        changed();
+        voiceEngineToUi();
+    });
+    connect(m_voiceRemove, &QPushButton::clicked, this, [this] {
+        if (QMessageBox::question(this, QStringLiteral("ถอนตัวสร้างเสียง"),
+                                  QStringLiteral("ลบ Python, VoxCPM และโมเดลของ Hermes ที่\n%1\n\nไฟล์เสียงของคุณและเสียงที่สร้างแล้วยังอยู่").arg(QDir::toNativeSeparators(voiceRoot()))) != QMessageBox::Yes)
+            return;
+        m_voice->stopPreparing();
+        m_voice->stopServer();
+        const bool ok = VoiceSetup::remove(voiceRoot());
+        voiceEngineToUi();
+        if (!ok)
+            m_voiceEngineInfo->setText(QStringLiteral("ลบไม่หมด (ไฟล์อาจถูกใช้อยู่) — ปิด Hermes แล้วลองใหม่"));
+    });
+    connect(m_voiceSetup, &VoiceSetup::progress, m_voiceEngineInfo, &QLabel::setText);
+    connect(m_voiceSetup, &VoiceSetup::finished, this, [this](bool ok, const QString &why) {
+        voiceEngineToUi();
+        if (!ok)
+            m_voiceEngineInfo->setText(why.isEmpty() ? QStringLiteral("หยุดแล้ว — กดติดตั้งเพื่อทำต่อ") : why);
+        else if (m_pipe->running() && m_set.voiceOn)
+            m_voice->startServer();
+    });
     connect(m_voiceNoName, &QComboBox::currentIndexChanged, this, changed);
     connect(m_voiceVolume, &QSlider::valueChanged, this, changed);
     for (QLineEdit *e : {m_voicePython, m_voiceUrl})
@@ -1249,6 +1323,24 @@ QWidget *MainWindow::buildVoice()
     scroll->setWidgetResizable(true);
     scroll->setFrameShape(QFrame::NoFrame);
     return scroll;
+}
+
+QString MainWindow::voiceRoot() const { return m_set.voiceRoot.isEmpty() ? VoiceSetup::defaultRoot() : m_set.voiceRoot; }
+
+void MainWindow::voiceEngineToUi()
+{
+    const QString e = m_voiceEngine->currentData().toString();
+    m_voiceOwnRow->setVisible(e == QStringLiteral("own"));
+    m_voicePyRow->setEnabled(e == QStringLiteral("python"));
+    m_voiceUrl->setEnabled(e != QStringLiteral("own"));
+    const bool busy = m_voiceSetup->running(), in = VoiceSetup::installed(voiceRoot());
+    m_voiceEngine->setEnabled(!busy);
+    m_voiceInstall->setText(busy ? QStringLiteral("หยุดติดตั้ง") : in ? QStringLiteral("ติดตั้งแล้ว") : QStringLiteral("ติดตั้ง"));
+    m_voiceInstall->setEnabled(busy || !in);
+    m_voiceMove->setEnabled(!busy && !in);
+    m_voiceRemove->setEnabled(!busy && QDir(voiceRoot()).exists());
+    if (!busy)
+        m_voiceEngineInfo->setText((in ? QStringLiteral("พร้อมใช้ อยู่ที่ %1") : QStringLiteral("ยังไม่ได้ติดตั้ง — จะเก็บทุกอย่างไว้ที่ %1 (ราว 20 GB ระหว่างติดตั้ง)")).arg(QDir::toNativeSeparators(voiceRoot())));
 }
 
 void MainWindow::voicesToUi()
@@ -1636,10 +1728,12 @@ void MainWindow::settingsToUi()
     m_packsUrl->setText(m_set.packsUrl);
     m_voiceOn->setChecked(m_set.voiceOn);
     m_voiceCut->setChecked(m_set.voiceCut);
+    m_voiceEngine->setCurrentIndex(std::max(0, m_voiceEngine->findData(m_set.voiceEngine)));
     m_voicePython->setText(m_set.voicePython);
     m_voiceUrl->setText(m_set.voiceUrl);
     m_voiceVolume->setValue(m_set.voiceVolume);
     voicesToUi();
+    voiceEngineToUi();
     m_loading = false;
 }
 
@@ -1671,6 +1765,7 @@ void MainWindow::uiToSettings()
     m_set.packsUrl = m_packsUrl->text().trimmed();
     m_set.voiceOn = m_voiceOn->isChecked();
     m_set.voiceCut = m_voiceCut->isChecked();
+    m_set.voiceEngine = m_voiceEngine->currentData().toString();
     m_set.voicePython = m_voicePython->text().trimmed();
     m_set.voiceUrl = m_voiceUrl->text().trimmed();
     while (m_set.voiceUrl.endsWith(u'/'))

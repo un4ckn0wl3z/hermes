@@ -17,6 +17,7 @@ set(CORE
   src/pipeline.h src/pipeline.cpp
   src/gameinfo.h src/gameinfo.cpp
   src/voice.h src/voice.cpp
+  src/voicesetup.h src/voicesetup.cpp
 )
 if(WIN32)
   list(APPEND CORE src/ocr_win.cpp)

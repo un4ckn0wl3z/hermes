@@ -51,7 +51,9 @@ struct Settings {
     QString skipVersion;      // "don't tell me again" for this release
     // the lines spoken (เสียง)
     bool voiceOn = false;
-    QString voicePython;      // the Python with voxcpm in it: Hermes runs the voice server (empty: it runs already)
+    QString voiceEngine = QStringLiteral("own"); // "own": Hermes' copy (voicesetup.h), "python": the person's Python, "url": it runs already
+    QString voiceRoot;        // where Hermes' copy is (empty: the usual place)
+    QString voicePython;      // "python": the one with voxcpm in it
     QString voiceUrl = QStringLiteral("http://127.0.0.1:8777");
     QString voiceNoName;      // lines with no speaker: a voice's name, "" the first voice, "-" not spoken
     bool voiceCut = true;     // a new line stops the one being said
