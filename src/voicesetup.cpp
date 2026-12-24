@@ -155,7 +155,7 @@ void VoiceSetup::step(int n)
         run(uv, QStringList{"pip", "install", "--python", py} + m_parts.packages); // torch from the step before stays
         return;
     case 5:
-        label(QStringLiteral("โมเดลเสียง (หลาย GB)"));
+        label(QStringLiteral("โมเดลเสียง (4.6 GB)"));
         if (m_parts.model.isEmpty())
             step(6);
         else

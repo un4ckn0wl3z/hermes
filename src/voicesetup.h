@@ -22,8 +22,9 @@ public:
     struct Parts {
         QString uvUrl, uvSha256;
         QString torchIndex = QStringLiteral("https://download.pytorch.org/whl/cu128"); // CUDA 12.8: also the RTX 50 cards
-        QStringList torch{QStringLiteral("torch"), QStringLiteral("torchaudio")};
-        QStringList packages{QStringLiteral("voxcpm==2.0.3")};
+        QStringList torch{QStringLiteral("torch==2.11.0"), QStringLiteral("torchaudio==2.11.0")};
+        // torchcodec: the one made for that torch; the rest as it was on the day this was tried
+        QStringList packages{QStringLiteral("voxcpm==2.0.3"), QStringLiteral("torchcodec==0.11.1"), QStringLiteral("--exclude-newer"), QStringLiteral("2026-12-24")};
         QString model = QStringLiteral("openbmb/VoxCPM2");
         qint64 needBytes = 20ll * 1024 * 1024 * 1024;
         Parts();
