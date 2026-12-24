@@ -62,6 +62,7 @@ public:
 signals:
     void showText(const QString &th, const QString &en, const QString &sp, bool final);
     void hideText();
+    void say(const QString &th, const QString &sp); // the line on screen has its last words: can be spoken
     void lineChanged(const Line &line);
     void read(const QString &en, const QString &sp, double ms); // every OCR read (for the live view)
     void status(const QString &s);

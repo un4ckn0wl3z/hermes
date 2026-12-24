@@ -6,6 +6,7 @@
 #include "pipeline.h"
 #include "textkey.h"
 #include "translators.h"
+#include "voice.h"
 
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -68,6 +69,41 @@ public:
                 connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
                 connect(s, &QObject::destroyed, this, [buf] { delete buf; });
             }
+        });
+    }
+
+private:
+    QTcpServer m_srv;
+};
+
+// The voice server: answers after a moment, or says it's loading.
+class FakeVoice : public QObject {
+    Q_OBJECT
+public:
+    QList<QJsonObject> asked;
+    int code = 200, delay = 20;
+    int port() const { return m_srv.serverPort(); }
+    FakeVoice()
+    {
+        m_srv.listen(QHostAddress::LocalHost);
+        connect(&m_srv, &QTcpServer::newConnection, this, [this] {
+            QTcpSocket *s = m_srv.nextPendingConnection();
+            connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            connect(s, &QTcpSocket::readyRead, s, [this, s] {
+                const QByteArray b = s->peek(s->bytesAvailable());
+                const qsizetype he = b.indexOf("\r\n\r\n");
+                const auto len = QRegularExpression(QStringLiteral("content-length: (\\d+)"), QRegularExpression::CaseInsensitiveOption).match(QString::fromLatin1(b));
+                if (he < 0 || b.size() < he + 4 + len.captured(1).toInt())
+                    return;
+                s->readAll();
+                asked << QJsonDocument::fromJson(b.mid(he + 4)).object();
+                const int c = code;
+                QTimer::singleShot(delay, s, [s, c] {
+                    const QByteArray out = c == 200 ? QByteArray("RIFFsound") : QByteArray("{\"error\":\"loading\"}");
+                    s->write("HTTP/1.1 " + QByteArray::number(c) + " x\r\nConnection: close\r\nContent-Length: " + QByteArray::number(out.size()) + "\r\n\r\n" + out);
+                    s->disconnectFromHost();
+                });
+            });
         });
     }
 
@@ -317,6 +353,87 @@ private slots:
         QCOMPARE(shown.last().at(2).toString(), QStringLiteral("Joel"));
     }
 
+    void whoSpeaksWithWhichVoice()
+    {
+        const QList<VoiceProfile> v{{"hero", "m", "", "a.wav"}, {"villain", "m", "slow", "a.wav"}, {"lady", "f", "", "b.wav"}};
+        GameContext g;
+        g.characters = {{"Mira", "f", ""}, {"Joel", "male", "", "villain"}, {"Radio", "", "", "-"}, {"Old", "m", "", "gone"}};
+        auto who = [&](const QString &sp, const QString &noName = {}) {
+            const VoiceProfile *p = voices::pick(v, g, sp, noName);
+            return p ? p->name : QStringLiteral("nobody");
+        };
+        QCOMPARE(who("MIRA"), QStringLiteral("lady"));
+        QCOMPARE(who("Joel"), QStringLiteral("villain"));
+        QCOMPARE(who("Radio"), QStringLiteral("nobody"));
+        QVERIFY(who("Old") != QStringLiteral("lady")); // their voice was removed: another of their gender
+        QCOMPARE(who("Stranger"), who("stranger"));     // always the same one
+        QCOMPARE(who({}), QStringLiteral("hero"));
+        QCOMPARE(who({}, "lady"), QStringLiteral("lady"));
+        QCOMPARE(who({}, "-"), QStringLiteral("nobody"));
+        QVERIFY(!voices::pick({}, g, "Mira", {}));
+        QCOMPARE(voices::speakable(QStringLiteral("(ถอนหายใจ) กด [E] <i>ไปกัน</i>")), QStringLiteral("กด ไปกัน"));
+        QVERIFY(voices::speakable(QStringLiteral("… (เงียบ)")).isEmpty());
+        // the voice is kept with the game
+        Profile p;
+        p.ctx = g;
+        QCOMPARE(Profile::fromJson(p.toJson()).ctx.characters[1].voice, QStringLiteral("villain"));
+    }
+
+    void spokenLines()
+    {
+        QFile sample(voices::dir() + QStringLiteral("/a.wav"));
+        QVERIFY(sample.open(QIODevice::WriteOnly));
+        sample.write("me");
+        sample.close();
+        FakeVoice srv;
+        QNetworkAccessManager net;
+        Voice v(&net);
+        Settings s;
+        s.voiceUrl = QStringLiteral("http://127.0.0.1:%1").arg(srv.port());
+        v.setSettings(s);
+        v.setVoices({{"hero", "m", "calm", "a.wav"}});
+        QSignalSpy play(&v, &Voice::play), status(&v, &Voice::status), prepared(&v, &Voice::prepared);
+        const QString run = QString::number(QDateTime::currentMSecsSinceEpoch()); // nothing kept from an earlier run
+        v.say(run + QStringLiteral("ปิดอยู่"), "Joel"); // off: silent
+        s.voiceOn = true;
+        v.setSettings(s);
+        v.say(run + QStringLiteral("หนึ่ง"), "Joel"); // a newer line comes before it's made: only that one is heard
+        v.say(run + QStringLiteral("สอง"), "Joel");
+        QVERIFY(play.wait(3000));
+        QTest::qWait(100);
+        QCOMPARE(play.size(), 1);
+        QCOMPARE(srv.asked.last()["text"].toString(), run + QStringLiteral("สอง"));
+        QCOMPARE(srv.asked.last()["style"].toString(), QStringLiteral("calm"));
+        QCOMPARE(QByteArray::fromBase64(srv.asked.last()["ref"].toString().toLatin1()), QByteArray("me"));
+        QVERIFY(QFile::exists(play.last().at(0).toString()));
+        // OCR flipping back: not said again; someone else saying it: from the kept sound, nothing asked
+        const int asked = int(srv.asked.size());
+        v.say(run + QStringLiteral("สอง"), "Joel");
+        QCOMPARE(play.size(), 1);
+        v.say(run + QStringLiteral("สอง"), "Bob");
+        QCOMPARE(play.size(), 2);
+        QCOMPARE(srv.asked.size(), asked);
+        // still loading: told, not played
+        srv.code = 503;
+        v.say(run + QStringLiteral("สาม"), "Joel");
+        QTRY_COMPARE_WITH_TIMEOUT(status.size(), 1, 3000);
+        QCOMPARE(play.size(), 2);
+        // ahead of time: each once, a live line goes first and the one it pushed aside is made after
+        srv.code = 200;
+        srv.delay = 60;
+        v.prepare({{run + QStringLiteral("สอง"), "Joel"}, {run + QStringLiteral("ก"), "Joel"}, {run + QStringLiteral("ก"), "Joel"}, {run + QStringLiteral("ข"), "Joel"}});
+        QCOMPARE(prepared.last().at(1).toInt(), 2);
+        QTest::qWait(20);
+        v.say(run + QStringLiteral("สด"), "Joel");
+        QTRY_VERIFY_WITH_TIMEOUT(!v.preparing(), 5000);
+        QCOMPARE(play.size(), 3);
+        const int before = int(srv.asked.size());
+        v.say(run + QStringLiteral("ก"), "Joel");
+        v.say(run + QStringLiteral("ข"), "Joel");
+        QCOMPARE(play.size(), 5);
+        QCOMPARE(srv.asked.size(), before);
+    }
+
     void tidyAnswers()
     {
         QCOMPARE(Translators::tidy(QStringLiteral("<think>hmm</think>\nThai: [Mira] ไปเลย")), QStringLiteral("ไปเลย"));
@@ -326,7 +443,6 @@ private slots:
     void pipelineMemoryThenTranslator()
     {
         QTemporaryDir dir;
-        qputenv("HERMES_HOME", dir.path().toUtf8());
         FakeAi ai;
         ai.answer = QStringLiteral("ระวังข้างหลัง");
         QNetworkAccessManager net;
@@ -342,7 +458,7 @@ private slots:
         pr.name = QStringLiteral("Pipe Game");
         p.setProfile(pr);
         m.add(QStringLiteral("Follow me."), {}, QStringLiteral("ตามมา"), QStringLiteral("ai"), false, {});
-        QSignalSpy shown(&p, &Pipeline::showText), lines(&p, &Pipeline::lineChanged);
+        QSignalSpy shown(&p, &Pipeline::showText), lines(&p, &Pipeline::lineChanged), said(&p, &Pipeline::say);
         // from memory: at once, nothing asked
         const int asked = ai.bodies.size();
         p.onText(QStringLiteral("Follow me."), 1, 20, true);
@@ -358,6 +474,8 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("Watch your back."), QStringLiteral("Mira"), {}).has_value(), 5000);
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ระวังข้างหลัง"));
         QCOMPARE(shown.last().at(2).toString(), QStringLiteral("Mira"));
+        QCOMPARE(said.size(), 2); // each line once, whole
+        QCOMPARE(said.last(), QVariantList({QStringLiteral("ระวังข้างหลัง"), QStringLiteral("Mira")}));
         // and the earlier line goes with the next one as context
         p.onText(QStringLiteral("Something new here."), 4, 20, true);
         QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("Something new here."), {}, {}).has_value(), 5000);
@@ -472,5 +590,12 @@ private slots:
     }
 };
 
-QTEST_MAIN(TestCore)
+int main(int argc, char **argv)
+{
+    QTemporaryDir home; // never the person's own Hermes folder
+    qputenv("HERMES_HOME", home.path().toUtf8());
+    QGuiApplication app(argc, argv);
+    TestCore t;
+    return QTest::qExec(&t, argc, argv);
+}
 #include "test_core.moc"

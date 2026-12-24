@@ -49,6 +49,13 @@ struct Settings {
     int overlayFps = 20;          // redraws a second while words stream in (0 = every word)
     bool checkUpdates = true; // look for a newer release on GitHub when Hermes opens
     QString skipVersion;      // "don't tell me again" for this release
+    // the lines spoken (เสียง)
+    bool voiceOn = false;
+    QString voicePython;      // the Python with voxcpm in it: Hermes runs the voice server (empty: it runs already)
+    QString voiceUrl = QStringLiteral("http://127.0.0.1:8777");
+    QString voiceNoName;      // lines with no speaker: a voice's name, "" the first voice, "-" not spoken
+    bool voiceCut = true;     // a new line stops the one being said
+    int voiceVolume = 90;     // %
     QString igdbId, igdbSecret; // a Twitch app's Client ID / Secret, for game details from IGDB
     QString lastProfile;
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(Hermes VERSION 0.2.2 LANGUAGES CXX)
+project(Hermes VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -16,6 +16,7 @@ set(CORE
   src/ocr.h src/ocr.cpp
   src/pipeline.h src/pipeline.cpp
   src/gameinfo.h src/gameinfo.cpp
+  src/voice.h src/voice.cpp
 )
 if(WIN32)
   list(APPEND CORE src/ocr_win.cpp)
@@ -43,6 +44,7 @@ qt_add_executable(hermes WIN32
   src/mainwindow.h src/mainwindow.cpp
 )
 target_link_libraries(hermes PRIVATE hermes_core Qt6::Widgets Qt6::Multimedia Qt6::MultimediaWidgets)
+qt_add_resources(hermes voice_server PREFIX "/" BASE scripts FILES scripts/hermes_voice.py) # Hermes writes it out and runs it
 target_compile_definitions(hermes PRIVATE HERMES_VERSION="${PROJECT_VERSION}")
 if(WIN32)
   target_link_libraries(hermes PRIVATE user32)

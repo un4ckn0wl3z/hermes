@@ -18,6 +18,7 @@ class QNetworkReply;
 
 struct Character {
     QString name, gender, notes; // gender: "male", "female" or empty
+    QString voice{};             // a voice's name; empty: one of their gender, "-": not spoken
 };
 
 struct GameContext {
