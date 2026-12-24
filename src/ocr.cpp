@@ -32,10 +32,10 @@ bool Ocr::busy() const
     return m_running;
 }
 
-void Ocr::request(const QImage &dialogue, const QImage &speaker, double scale, qint64 seq)
+void Ocr::request(const QImage &dialogue, double scale, qint64 seq)
 {
     QMutexLocker l(&m_mutex);
-    m_next = {dialogue, speaker, scale, seq, true};
+    m_next = {dialogue, scale, seq, true};
     if (m_running)
         return; // taken when the read now running ends
     m_running = true;
@@ -85,7 +85,6 @@ void Ocr::work()
         QElapsedTimer t;
         t.start();
         const QString d = ocrRead(m_impl, prepare(j.d, j.scale));
-        const QString s = j.s.isNull() ? QString() : ocrRead(m_impl, prepare(j.s, j.scale));
-        emit done(d, s, j.seq, double(t.nsecsElapsed()) / 1e6);
+        emit done(d, j.seq, double(t.nsecsElapsed()) / 1e6);
     }
 }

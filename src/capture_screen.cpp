@@ -74,7 +74,7 @@ private:
         QScreen *s = screen();
         if (!s)
             return;
-        emit grabbed(grab(s, m_areas.dialogue), grab(s, m_areas.speaker), QDateTime::currentMSecsSinceEpoch());
+        emit grabbed(grab(s, m_areas.dialogue), QDateTime::currentMSecsSinceEpoch());
     }
     QString m_screenName;
     Areas m_areas;
@@ -187,14 +187,14 @@ private:
     }
 
     // the area copied on the card into its staging texture (empty: nothing to copy)
-    QRect copyIn(ID3D11Texture2D *desk, const QRect &want, int slot)
+    QRect copyIn(ID3D11Texture2D *desk, const QRect &want)
     {
         const QRect r = want.intersected(QRect(0, 0, m_desk.width(), m_desk.height()));
         if (r.isEmpty())
             return {};
         D3D11_TEXTURE2D_DESC sd{};
         desk->GetDesc(&sd);
-        ComPtr<ID3D11Texture2D> &st = m_stagings[slot];
+        ComPtr<ID3D11Texture2D> &st = m_staging;
         D3D11_TEXTURE2D_DESC cur{};
         if (st)
             st->GetDesc(&cur);
@@ -217,11 +217,11 @@ private:
     }
 
     // the copy read back to memory. wait=false: asks the card without blocking and sleeps between asks
-    QImage readOut(const QRect &r, int slot, bool wait)
+    QImage readOut(const QRect &r, bool wait)
     {
         if (r.isEmpty())
             return {};
-        ID3D11Texture2D *st = m_stagings[slot].Get();
+        ID3D11Texture2D *st = m_staging.Get();
         D3D11_TEXTURE2D_DESC sd{};
         st->GetDesc(&sd);
         D3D11_MAPPED_SUBRESOURCE m{};
@@ -325,16 +325,15 @@ private:
                 QMutexLocker l(&m_mutex);
                 a = m_areas;
             }
-            QImage d, s;
+            QImage d;
             if (tex) {
-                const QRect rd = copyIn(tex.Get(), a.dialogue, 0), rs = copyIn(tex.Get(), a.speaker, 1);
+                const QRect rd = copyIn(tex.Get(), a.dialogue);
                 if (o.releaseFirst) {
                     tex.Reset();
                     res.Reset();
                     m_dup->ReleaseFrame();
                 }
-                d = readOut(rd, 0, !o.releaseFirst);
-                s = readOut(rs, 1, !o.releaseFirst);
+                d = readOut(rd, !o.releaseFirst);
                 if (!o.releaseFirst)
                     m_dup->ReleaseFrame();
             } else {
@@ -343,7 +342,7 @@ private:
             if (o.fps > 0)
                 next = clock.elapsed() + 1000 / o.fps;
             if (!d.isNull())
-                emit grabbed(d, s, QDateTime::currentMSecsSinceEpoch());
+                emit grabbed(d, QDateTime::currentMSecsSinceEpoch());
         }
     }
 
@@ -357,7 +356,7 @@ private:
     ComPtr<ID3D11Device> m_dev;
     ComPtr<ID3D11DeviceContext> m_ctx;
     ComPtr<IDXGIOutputDuplication> m_dup;
-    ComPtr<ID3D11Texture2D> m_stagings[2];
+    ComPtr<ID3D11Texture2D> m_staging;
     QRect m_desk;
     bool m_fp16 = false, m_first = true;
 };

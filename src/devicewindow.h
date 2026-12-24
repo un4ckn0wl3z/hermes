@@ -35,8 +35,8 @@ public slots:
     void hideText();
 
 signals:
-    void grabbed(const QImage &dialogue, const QImage &speaker, qint64 ms);
-    void picked(const QRect &dialogue, const QRect &speaker, const QRect &output);
+    void grabbed(const QImage &dialogue, qint64 ms);
+    void picked(const QRect &dialogue, const QRect &output);
 
 protected:
     void resizeEvent(QResizeEvent *) override;
@@ -67,8 +67,8 @@ private:
     qint64 m_lastGrab = 0;
     int m_gapMs = 33; // the newest picture at most this often (settings: pictures a second)
     // picking
-    int m_pickStep = -1; // -1 not picking, 0 text, 1 speaker, 2 where the translation goes
-    QRect m_pickD, m_pickS, m_pickO; // frame pixels
+    int m_pickStep = -1; // -1 not picking, 0 text, 1 where the translation goes
+    QRect m_pickD, m_pickO; // frame pixels
     QRect m_output;
     QPoint m_from;
     bool m_drag = false;

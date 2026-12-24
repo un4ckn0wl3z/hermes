@@ -77,7 +77,7 @@ void Pipeline::setProfile(const Profile &p)
         Translators::warm(m_set.fast, request({}, {}), m_net);
     }
     if (m_source)
-        m_source->setAreas({p.dialogue, p.speaker});
+        m_source->setAreas({p.dialogue});
 }
 
 bool Pipeline::start(FrameSource *source, QString *why)
@@ -88,14 +88,14 @@ bool Pipeline::start(FrameSource *source, QString *why)
         return false;
     }
     m_source = source;
-    m_source->setAreas({m_profile.dialogue, m_profile.speaker});
+    m_source->setAreas({m_profile.dialogue});
     connect(m_source, &FrameSource::grabbed, this, &Pipeline::onGrab);
     connect(m_source, &FrameSource::failed, this, [this](const QString &w) { emit status(w); });
     if (!m_ocr) {
         m_ocr = new Ocr(this);
-        connect(m_ocr, &Ocr::done, this, [this](const QString &d, const QString &s, qint64 seq, double ms) {
+        connect(m_ocr, &Ocr::done, this, [this](const QString &d, qint64 seq, double ms) {
             const bool stable = m_seqStable.take(seq);
-            onText(d, s, seq, ms, stable);
+            onText(d, seq, ms, stable);
         });
         connect(m_ocr, &Ocr::failed, this, [this](const QString &w) { emit status(w); });
     }
@@ -141,7 +141,7 @@ bool Pipeline::endProbe()
     return m_probeSeen;
 }
 
-void Pipeline::onGrab(const QImage &dialogue, const QImage &speaker, qint64)
+void Pipeline::onGrab(const QImage &dialogue, qint64)
 {
     if (m_probing) { // the test colour (magenta) over most of the area: the capture sees our window
         const QImage s = dialogue.scaled(64, 16).convertToFormat(QImage::Format_RGB32);
@@ -155,11 +155,8 @@ void Pipeline::onGrab(const QImage &dialogue, const QImage &speaker, qint64)
             m_probeSeen = true;
         return;
     }
-    QVector<uchar> sig = signature(dialogue);
-    if (!speaker.isNull())
-        sig += signature(speaker, 96, 24);
+    const QVector<uchar> sig = signature(dialogue);
     m_d = dialogue;
-    m_s = speaker;
     if (m_sig.isEmpty() || changed(sig, m_sig)) {
         m_sig = sig;
         m_lastChange = m_clock.elapsed();
@@ -187,7 +184,7 @@ void Pipeline::ask(bool stable)
     m_seqStable[m_seq] = stable;
     if (m_seqStable.size() > 64)
         m_seqStable.clear();
-    m_ocr->request(m_d, m_s, m_set.ocrScale, m_seq);
+    m_ocr->request(m_d, m_set.ocrScale, m_seq);
 }
 
 static bool alike(const QString &k1, const QSet<quint32> &g1, const QString &k2, const QSet<quint32> &g2)
@@ -199,10 +196,31 @@ static bool alike(const QString &k1, const QSet<quint32> &g1, const QString &k2,
     return textkey::editRatio(k1, k2) >= 0.85;
 }
 
+// OCR may lose or misread the name; only two different names make it another line ("Mira: Yes." / "Joel: Yes.")
+static bool sameSpeaker(const QString &a, const QString &b)
+{
+    return a.isEmpty() || b.isEmpty() || textkey::editRatio(a.toLower(), b.toLower()) >= 0.6;
+}
+
+std::optional<Memory::Hit> Pipeline::recall(const QString &en, const QString &sp, const QString &whole)
+{
+    const QString &player = m_profile.ctx.player;
+    auto hit = m_memory->find(en, sp, player, m_set.fuzzyMin);
+    if (!sp.isEmpty() && (!hit || !hit->human))
+        if (auto old = m_memory->find(whole, {}, player, 1); old && (!hit || hit->kind == QStringLiteral("near") || old->human)) {
+            m_memory->used(whole, {}, player);
+            old->th = textkey::dropName(old->th, en);
+            return old;
+        }
+    if (hit)
+        m_memory->used(en, sp, player);
+    return hit;
+}
+
 void Pipeline::remember(const QString &key, const QSet<quint32> &grams, const QString &en, const QString &sp, const QString &th)
 {
     for (qsizetype i = 0; i < m_recent.size(); ++i)
-        if (m_recent[i].key == key) {
+        if (m_recent[i].key == key && sameSpeaker(m_recent[i].sp, sp)) {
             m_recent.remove(i);
             break;
         }
@@ -211,12 +229,13 @@ void Pipeline::remember(const QString &key, const QSet<quint32> &grams, const QS
         m_recent.removeFirst();
 }
 
-void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, double ocrMs, bool stable)
+void Pipeline::onText(const QString &dialogue, qint64, double ocrMs, bool stable)
 {
-    const QString en = textkey::clean(dialogue);
-    QString sp = textkey::clean(speaker);
-    while (sp.endsWith(u':'))
-        sp.chop(1);
+    QStringList names{m_profile.ctx.player};
+    for (const auto &c : m_profile.ctx.characters)
+        names << c.name;
+    const textkey::Said said = textkey::splitSpeaker(dialogue, names); // "Mira: Hold the gate!"
+    const QString &en = said.text, &sp = said.sp;
     emit read(en, sp, ocrMs);
     if (letters(en) < 2) {
         // nothing there: the translation goes once it's been gone a moment (a moving picture: two empty reads)
@@ -228,14 +247,14 @@ void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, d
     m_hide.stop();
     const textkey::Key k = textkey::key(en, m_profile.ctx.player);
     const QSet<quint32> grams = textkey::trigrams(k.exact);
-    if (m_cur.active && alike(k.exact, grams, m_cur.key, m_cur.grams)) {
+    if (m_cur.active && sameSpeaker(sp, m_cur.sp) && alike(k.exact, grams, m_cur.key, m_cur.grams)) {
         dropSpec(); // a passing misread being guessed at: not needed
         return;     // the same line (OCR read it a little differently)
     }
     // a line shown a moment ago (OCR flipping between reads, or the line came back): shown again as it was
     for (qsizetype i = m_recent.size() - 1; i >= 0; --i) {
         const Recent &r = m_recent[i];
-        if (!alike(k.exact, grams, r.key, r.grams))
+        if (!sameSpeaker(sp, r.sp) || !alike(k.exact, grams, r.key, r.grams))
             continue;
         settle();
         cancelJobs();
@@ -247,13 +266,12 @@ void Pipeline::onText(const QString &dialogue, const QString &speaker, qint64, d
     }
     // from memory: at once, even on a first read (a known line is no misread)
     if (m_set.useMemory)
-        if (auto hit = m_memory->find(en, sp, m_profile.ctx.player, m_set.fuzzyMin)) {
+        if (auto hit = recall(en, sp, textkey::clean(dialogue))) {
             settle();
             cancelJobs();
             dropSpec();
             m_waitKey.clear();
             m_cur = {0, k.exact, en, sp, grams, true};
-            m_memory->used(en, sp, m_profile.ctx.player);
             present(en, sp, hit->th, QStringLiteral("memory: ") + hit->kind, ocrMs);
             return;
         }
@@ -530,7 +548,7 @@ void Pipeline::commit(Line &l, const QString &th, const QString &by, const QStri
     m_memory->add(l.src, l.sp, th, by, false, m_profile.ctx.player);
     // the conversation: added to (so the AI can keep what it read), trimmed only now and then
     bool replaced = false;
-    if (!m_turns.isEmpty() && m_turns.last().src == l.src) {
+    if (!m_turns.isEmpty() && m_turns.last().src == l.src && m_turns.last().sp == l.sp) {
         m_turns.last().th = th;
         replaced = true;
     }
@@ -561,10 +579,10 @@ void Pipeline::edit(qint64 lineId, const QString &th)
     l->final = true;
     m_memory->add(l->src, l->sp, l->th, QStringLiteral("person"), true, m_profile.ctx.player);
     for (auto &t : m_turns)
-        if (t.src == l->src)
+        if (t.src == l->src && t.sp == l->sp)
             t.th = l->th;
     for (auto &r : m_recent)
-        if (r.en == l->src)
+        if (r.en == l->src && r.sp == l->sp)
             r.th = l->th;
     if (lineId == m_cur.id && m_cur.active)
         emit showText(l->th, m_cur.en, m_cur.sp, true);

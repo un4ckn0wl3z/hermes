@@ -9,7 +9,7 @@
 #include <QString>
 
 struct Areas {
-    QRect dialogue, speaker; // in the source's pixels (a screen: from its top-left)
+    QRect dialogue; // in the source's pixels (a screen: from its top-left)
 };
 
 // how hard the capture works (settings → การแสดงผล → ลดการกระตุก)
@@ -29,8 +29,8 @@ public:
     virtual void stop() = 0;
     virtual QString name() const = 0;
 signals:
-    // the areas as they are now (sent when something on screen changed)
-    void grabbed(const QImage &dialogue, const QImage &speaker, qint64 ms);
+    // the area as it is now (sent when something on screen changed)
+    void grabbed(const QImage &dialogue, qint64 ms);
     void failed(const QString &why);
 
 protected:

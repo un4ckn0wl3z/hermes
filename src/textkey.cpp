@@ -28,6 +28,79 @@ QString clean(const QString &ocr)
     return s.trimmed();
 }
 
+static QString squash(const QString &s);
+
+// the name before the line's first ':' (rest: where the words start), empty when it isn't one
+static QString nameBeforeColon(const QString &line, const QStringList &known, qsizetype *rest)
+{
+    const qsizetype at = line.indexOf(u':');
+    if (at < 1 || at > 40 || at + 1 >= line.size())
+        return {};
+    const QChar next = line[at + 1];
+    if (!next.isSpace() && !next.isLetter() && next != u'"' && next != u'\'' && next != u'.') // 10:30, https://
+        return {};
+    *rest = at + 1;
+    QString name = line.left(at);
+    static const QRegularExpression aside(QStringLiteral("\\s*[(\\[][^)\\]]*[)\\]]\\s*$")); // "Mira (whispering)"
+    if (name.startsWith(u'[') && name.endsWith(u']'))
+        name = name.mid(1, name.size() - 2);
+    else
+        name.remove(aside);
+    name = name.trimmed();
+    if (name.isEmpty())
+        return {};
+    for (const QString &k : known)
+        if (squash(k) == squash(name))
+            return name;
+    // up to four words, each with a capital (or a number: "Guard 2"), but for the small ones inside a name
+    static const QRegularExpression form(QStringLiteral(
+        "^\\p{Lu}[\\p{L}\\p{N}.'-]*(?: (?:(?:of|the|de|la|van|von|and|&) ){0,2}[\\p{Lu}\\p{N}#][\\p{L}\\p{N}.'-]*){0,3}$"));
+    if (!form.match(name).hasMatch())
+        return {};
+    static const QSet<QString> notNames = {
+        QStringLiteral("in"), QStringLiteral("objective"), QStringLiteral("objectives"), QStringLiteral("note"), QStringLiteral("warning"),
+        QStringLiteral("tip"), QStringLiteral("hint"), QStringLiteral("quest"), QStringLiteral("mission"), QStringLiteral("press"),
+        QStringLiteral("hold"), QStringLiteral("chapter"), QStringLiteral("level"), QStringLiteral("part"), QStringLiteral("act"),
+        QStringLiteral("episode"), QStringLiteral("day"), QStringLiteral("time"), QStringLiteral("reward"), QStringLiteral("rewards"),
+        QStringLiteral("remember"), QStringLiteral("listen"), QStringLiteral("look"), QStringLiteral("translation"), QStringLiteral("location"),
+        QStringLiteral("score"), QStringLiteral("new")};
+    if (notNames.contains(name.section(u' ', 0, 0).toLower()))
+        return {};
+    return name;
+}
+
+Said splitSpeaker(const QString &ocr, const QStringList &known)
+{
+    const QString all = clean(ocr);
+    QStringList lines;
+    for (const QString &l : ocr.split(u'\n'))
+        if (const QString c = clean(l); !c.isEmpty())
+            lines << c;
+    qsizetype rest = 0;
+    for (qsizetype i = 1; i < lines.size(); ++i)
+        if (!nameBeforeColon(lines[i], known, &rest).isEmpty())
+            return {{}, all}; // someone else speaks too
+    const QString name = nameBeforeColon(all, known, &rest);
+    if (!name.isEmpty()) {
+        const QString text = all.mid(rest).trimmed();
+        return text.isEmpty() ? Said{{}, all} : Said{name, text};
+    }
+    if (lines.size() > 1)
+        for (const QString &k : known)
+            if (!k.trimmed().isEmpty() && squash(k) == squash(lines[0]))
+                return {lines[0], clean(QStringList(lines.mid(1)).join(u'\n'))};
+    return {{}, all};
+}
+
+QString dropName(const QString &th, const QString &textWithoutName)
+{
+    const qsizetype at = th.indexOf(u':');
+    if (at < 1 || at > 40 || th.count(u':') <= textWithoutName.count(u':')) // the ':' is the line's own
+        return th;
+    const QString rest = th.mid(at + 1).trimmed();
+    return rest.isEmpty() ? th : rest;
+}
+
 static const QRegularExpression &numberRe()
 {
     static const QRegularExpression re(QStringLiteral("\\d(?:[\\d,.]*\\d)?"));
