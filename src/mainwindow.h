@@ -2,6 +2,7 @@
 
 #include "config.h"
 #include "pipeline.h"
+#include "voice.h"
 
 #include <QMainWindow>
 #include <QPointer>
@@ -15,11 +16,14 @@ class Memory;
 class Overlay;
 class QCheckBox;
 class QComboBox;
+class QAudioOutput;
 class QFontComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
+class QMediaPlayer;
 class QNetworkAccessManager;
+class QSlider;
 class QPlainTextEdit;
 class QPushButton;
 class QSpinBox;
@@ -41,7 +45,12 @@ private:
     QWidget *buildGame();
     QWidget *buildTranslators();
     QWidget *buildLook();
+    QWidget *buildVoice();
     QWidget *buildHistory();
+    void voicesToUi();
+    void uiToVoices(); // the table → the list, saved
+    void setCharVoice(int row, const QString &voice);
+    void playVoice(const QString &wav);
     struct TrUi {
         QComboBox *kind;
         QLineEdit *url, *key;
@@ -87,6 +96,11 @@ private:
     Pipeline *m_pipe;
     Overlay *m_overlay;
     QPointer<DeviceWindow> m_device;
+    Voice *m_voice;
+    QMediaPlayer *m_voicePlayer = nullptr;
+    QAudioOutput *m_voiceOut = nullptr;
+    QString m_voiceNext; // said after the one playing (when a new line doesn't cut it off)
+    QList<VoiceProfile> m_voices;
     FrameSource *m_source = nullptr;
     Hotkeys *m_keys;
     Settings m_set;
@@ -123,6 +137,14 @@ private:
     CaptureOptions captureOptions() const;
     QLabel *m_update;
     QLineEdit *m_packsUrl;
+    // voice
+    QCheckBox *m_voiceOn, *m_voiceCut;
+    QTableWidget *m_voiceTable;
+    QComboBox *m_voiceNoName;
+    QLineEdit *m_voicePython, *m_voiceUrl;
+    QSlider *m_voiceVolume;
+    QPushButton *m_voiceAhead;
+    QLabel *m_voiceStatus;
     // history
     QTableWidget *m_hist;
 };

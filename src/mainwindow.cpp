@@ -6,8 +6,10 @@
 #include "memory.h"
 #include "overlay.h"
 #include "picker.h"
+#include "textkey.h"
 
 #include <QApplication>
+#include <QAudioOutput>
 #include <QCameraDevice>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -33,6 +35,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QMediaDevices>
+#include <QMediaPlayer>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -40,6 +43,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QSlider>
 #include <QSpinBox>
 #include <QTabWidget>
 #include <QTableWidget>
@@ -55,6 +59,14 @@ static QLabel *note(const QString &t)
     return l;
 }
 
+static QString cell(QTableWidget *t, int r, int c) { return t->item(r, c) ? t->item(r, c)->text().trimmed() : QString(); }
+
+static QString charVoice(QTableWidget *t, int r)
+{
+    const auto *c = qobject_cast<QComboBox *>(t->cellWidget(r, 2));
+    return c ? c->currentData().toString() : QString();
+}
+
 MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m_memory(memory)
 {
     setWindowTitle(QStringLiteral("Hermes — แปลซับบนจอแบบเรียลไทม์"));
@@ -64,11 +76,15 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
     m_keys = new Hotkeys(this);
     m_set.load();
     m_igdb = new Igdb(m_net, this);
+    m_voice = new Voice(m_net, this);
+    m_voices = voices::load();
+    m_voice->setVoices(m_voices);
 
     m_tabs = new QTabWidget;
     m_tabs->addTab(buildPlay(), QStringLiteral("เล่น"));
     m_tabs->addTab(buildGame(), QStringLiteral("เกม"));
     m_tabs->addTab(buildTranslators(), QStringLiteral("ตัวแปล"));
+    m_tabs->addTab(buildVoice(), QStringLiteral("เสียง"));
     m_tabs->addTab(buildLook(), QStringLiteral("การแสดงผล"));
     m_tabs->addTab(buildHistory(), QStringLiteral("ประวัติ"));
     setCentralWidget(m_tabs);
@@ -76,16 +92,17 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
 
     connect(m_pipe, &Pipeline::showText, m_overlay, &Overlay::showText);
     connect(m_pipe, &Pipeline::hideText, m_overlay, &Overlay::hideText);
-    connect(m_pipe, &Pipeline::showText, this, [this](const QString &th, const QString &, const QString &, bool final) {
+    connect(m_pipe, &Pipeline::showText, this, [this](const QString &th, const QString &, const QString &sp, bool final) {
         m_th->setText(th.isEmpty() ? QStringLiteral("…") : th);
         m_th->setStyleSheet(final ? QStringLiteral("font-size:20px;color:#ffffff") : QStringLiteral("font-size:20px;color:#c8c8c8"));
         if (m_device)
-            m_device->showText(th, {}, {}, final);
+            m_device->showText(th, {}, sp, final);
     });
     connect(m_pipe, &Pipeline::hideText, this, [this] {
         if (m_device)
             m_device->hideText();
     });
+    connect(m_pipe, &Pipeline::say, m_voice, &Voice::say);
     connect(m_pipe, &Pipeline::read, this, [this](const QString &en, const QString &sp, double ms) {
         m_readEn->setText(en.isEmpty() ? QStringLiteral("—") : en);
         m_readSp->setText(sp.isEmpty() ? QStringLiteral("—") : sp);
@@ -126,6 +143,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
         uiToProfile();
         store::saveProfile(m_profile);
         m_pipe->setProfile(m_profile);
+        m_voice->setProfile(m_profile);
     });
     m_fgTimer.setInterval(1500);
     connect(&m_fgTimer, &QTimer::timeout, this, &MainWindow::checkForeground);
@@ -142,6 +160,7 @@ MainWindow::MainWindow(Memory *memory, QWidget *parent) : QMainWindow(parent), m
 MainWindow::~MainWindow()
 {
     m_pipe->stop();
+    delete m_voice; // and its server: the card's memory is free again
     delete m_source;
     delete m_overlay;
     delete m_device;
@@ -419,6 +438,7 @@ void MainWindow::startStop()
     uiToSettings();
     applySettings();
     m_pipe->setProfile(m_profile);
+    m_voice->setProfile(m_profile);
     delete m_source;
     m_source = nullptr;
     if (sourceIsDevice()) {
@@ -439,6 +459,8 @@ void MainWindow::startStop()
         return;
     }
     m_start->setText(QStringLiteral("หยุด  (Ctrl+Alt+S)"));
+    if (m_set.voiceOn)
+        m_voice->startServer();
     if (!sourceIsDevice()) {
         // does the capture see Hermes' own window? (Windows normally hides it) — a short test colour over the area
         m_pipe->startProbe();
@@ -562,7 +584,13 @@ QWidget *MainWindow::buildGame()
 
     auto *cg = new QGroupBox(QStringLiteral("ตัวละคร (ชื่อตรงกับที่ขึ้นหน้าซับ, เพศช่วยเลือก ครับ/ค่ะ)"));
     auto *cv = new QVBoxLayout(cg);
-    m_chars = table({QStringLiteral("ชื่อ"), QStringLiteral("เพศ (m/f)"), QStringLiteral("หมายเหตุ เช่น นิสัย, ความสัมพันธ์, ชื่อไทย")});
+    m_chars = table({QStringLiteral("ชื่อ"), QStringLiteral("เพศ (m/f)"), QStringLiteral("เสียง"), QStringLiteral("หมายเหตุ เช่น นิสัย, ความสัมพันธ์, ชื่อไทย")});
+    m_chars->setColumnWidth(0, 180);
+    m_chars->setColumnWidth(2, 190);
+    connect(m_chars->model(), &QAbstractItemModel::rowsInserted, this, [this](const QModelIndex &, int a, int b) {
+        for (int r = a; r <= b; ++r)
+            setCharVoice(r, {});
+    });
     cv->addWidget(m_chars);
     cv->addLayout(addRemove(m_chars, this, [this] { saveProfileSoon(); }));
     v->addWidget(cg);
@@ -1010,6 +1038,285 @@ QWidget *MainWindow::buildTranslators()
     return scroll;
 }
 
+// ------------------------------------------------------------------ voice
+
+static void fillVoices(QComboBox *c, const QList<VoiceProfile> &all, const QString &automatic, const QString &chosen)
+{
+    const QSignalBlocker b(c);
+    c->clear();
+    c->addItem(automatic, QString());
+    for (const auto &v : all)
+        c->addItem(v.name, v.name);
+    c->addItem(QStringLiteral("ไม่พูด"), QStringLiteral("-"));
+    if (c->findData(chosen) < 0) // removed or renamed: kept, so it isn't lost by looking
+        c->addItem(QStringLiteral("%1 (ไม่มีแล้ว)").arg(chosen), chosen);
+    c->setCurrentIndex(c->findData(chosen));
+}
+
+void MainWindow::setCharVoice(int row, const QString &voice)
+{
+    auto *c = qobject_cast<QComboBox *>(m_chars->cellWidget(row, 2));
+    if (!c) {
+        c = new QComboBox;
+        c->setFocusPolicy(Qt::StrongFocus);
+        connect(c, &QComboBox::currentIndexChanged, this, &MainWindow::saveProfileSoon);
+        m_chars->setCellWidget(row, 2, c);
+    }
+    fillVoices(c, m_voices, QStringLiteral("ตามเพศ (อัตโนมัติ)"), voice);
+}
+
+QWidget *MainWindow::buildVoice()
+{
+    auto *inner = new QWidget;
+    auto *v = new QVBoxLayout(inner);
+    m_voiceOn = new QCheckBox(QStringLiteral("พูดคำแปลเป็นเสียง"));
+    v->addWidget(m_voiceOn);
+    m_voiceStatus = note({});
+    v->addWidget(m_voiceStatus);
+
+    auto *g = new QGroupBox(QStringLiteral("เสียง"));
+    auto *gv = new QVBoxLayout(g);
+    gv->addWidget(note(QStringLiteral("แต่ละเสียงมาจากไฟล์ตัวอย่าง 5–10 วินาที (ห้องเงียบ ไม่มีดนตรี) — ใช้เสียงของคุณเอง หรือของคนที่อนุญาตแล้วเท่านั้น. "
+                                      "ไฟล์เดียวใช้ทำหลายเสียงได้ด้วยสไตล์ที่ต่างกัน. เลือกว่าใครใช้เสียงไหนในแท็บเกม → ตัวละคร. เสียงอยู่ในเครื่องนี้ ไม่ติดไปกับคลังที่แชร์")));
+    m_voiceTable = new QTableWidget(0, 3);
+    m_voiceTable->setHorizontalHeaderLabels(
+        {QStringLiteral("ชื่อเสียง"), QStringLiteral("เพศ (m/f)"), QStringLiteral("สไตล์ (อังกฤษ เช่น slow, low and menacing tone — เว้นว่าง = ตามตัวอย่าง)")});
+    m_voiceTable->horizontalHeader()->setStretchLastSection(true);
+    m_voiceTable->setColumnWidth(0, 200);
+    m_voiceTable->verticalHeader()->hide();
+    m_voiceTable->setMinimumHeight(150);
+    gv->addWidget(m_voiceTable);
+    auto *gr = new QHBoxLayout;
+    auto *add = new QPushButton(QStringLiteral("+ เพิ่มจากไฟล์เสียง…"));
+    auto *dup = new QPushButton(QStringLiteral("ทำสำเนา (เปลี่ยนสไตล์)"));
+    auto *del = new QPushButton(QStringLiteral("− ลบ"));
+    auto *hear = new QPushButton(QStringLiteral("▶ ลองฟัง"));
+    for (QPushButton *b : {add, dup, del, hear})
+        gr->addWidget(b);
+    gr->addStretch();
+    gv->addLayout(gr);
+    v->addWidget(g);
+
+    auto *o = new QGroupBox(QStringLiteral("การพูด"));
+    auto *f = new QFormLayout(o);
+    m_voiceNoName = new QComboBox;
+    m_voiceCut = new QCheckBox(QStringLiteral("บรรทัดใหม่มา ตัดประโยคเก่าทันที (ปิด = พูดจบก่อน แล้วข้ามไปบรรทัดล่าสุด)"));
+    m_voiceVolume = new QSlider(Qt::Horizontal);
+    m_voiceVolume->setRange(0, 100);
+    m_voiceAhead = new QPushButton(QStringLiteral("สร้างเสียงล่วงหน้าจากคลังของเกมนี้"));
+    f->addRow(QStringLiteral("บรรทัดที่ไม่มีชื่อคนพูด"), m_voiceNoName);
+    f->addRow(m_voiceCut);
+    f->addRow(QStringLiteral("ความดัง"), m_voiceVolume);
+    f->addRow(m_voiceAhead);
+    f->addRow(note(QStringLiteral("เสียงที่สร้างแล้วเก็บไว้ เล่นได้ทันทีครั้งต่อไป (สูงสุด 4 GB). สร้างล่วงหน้าตอนไม่ได้เล่นเกม — ใช้การ์ดจอเต็มที่")));
+    v->addWidget(o);
+
+    auto *s = new QGroupBox(QStringLiteral("ตัวสร้างเสียง (VoxCPM2 ในเครื่อง — ใช้ VRAM ราว 8 GB)"));
+    auto *sf = new QFormLayout(s);
+    m_voicePython = new QLineEdit;
+    m_voicePython->setPlaceholderText(QStringLiteral("python.exe ที่ลง voxcpm ไว้ เช่น C:\\voice\\Scripts\\python.exe — Hermes เปิดและปิดให้เอง"));
+    auto *browse = new QPushButton(QStringLiteral("เลือก…"));
+    auto *pr = new QHBoxLayout;
+    pr->addWidget(m_voicePython, 1);
+    pr->addWidget(browse);
+    m_voiceUrl = new QLineEdit;
+    sf->addRow(QStringLiteral("Python"), pr);
+    sf->addRow(QStringLiteral("ที่อยู่"), m_voiceUrl);
+    sf->addRow(note(QStringLiteral("รันบนเครื่องอื่นในบ้าน: เว้น Python ว่าง แล้วใส่ที่อยู่ของเครื่องนั้น (วิธีรันอยู่ใน scripts/hermes_voice.py)")));
+    v->addWidget(s);
+    v->addStretch();
+
+    auto changed = [this] {
+        if (!m_loading) {
+            uiToSettings();
+            applySettings();
+        }
+    };
+    connect(m_voiceOn, &QCheckBox::toggled, this, [this, changed](bool on) {
+        changed();
+        if (!on) {
+            m_voiceNext.clear();
+            if (m_voicePlayer)
+                m_voicePlayer->stop();
+        } else if (!m_loading && m_pipe->running()) {
+            m_voice->startServer();
+        }
+    });
+    connect(m_voiceCut, &QCheckBox::toggled, this, changed);
+    connect(m_voiceNoName, &QComboBox::currentIndexChanged, this, changed);
+    connect(m_voiceVolume, &QSlider::valueChanged, this, changed);
+    for (QLineEdit *e : {m_voicePython, m_voiceUrl})
+        connect(e, &QLineEdit::editingFinished, this, changed);
+    connect(browse, &QPushButton::clicked, this, [this, changed] {
+        const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Python ที่ลง voxcpm ไว้"), m_voicePython->text(), QStringLiteral("Python (python.exe python python3);;* (*)"));
+        if (!p.isEmpty()) {
+            m_voicePython->setText(p);
+            changed();
+        }
+    });
+    auto freeName = [this](const QString &want) {
+        auto taken = [this](const QString &n) {
+            return n == QStringLiteral("-") || std::any_of(m_voices.begin(), m_voices.end(), [&n](const VoiceProfile &x) { return x.name == n; });
+        };
+        QString n = want;
+        for (int i = 2; taken(n); ++i)
+            n = QStringLiteral("%1 %2").arg(want).arg(i);
+        return n;
+    };
+    connect(add, &QPushButton::clicked, this, [this, freeName] {
+        const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("ไฟล์เสียงตัวอย่าง (ของคุณเอง หรือคนที่อนุญาตแล้ว)"), {}, QStringLiteral("เสียง (*.wav *.flac *.mp3)"));
+        if (p.isEmpty())
+            return;
+        QString why;
+        const QString file = voices::import(p, &why);
+        if (file.isEmpty()) {
+            m_voiceStatus->setText(why);
+            return;
+        }
+        uiToVoices();
+        m_voices.append({freeName(QFileInfo(p).completeBaseName()), {}, {}, file});
+        voicesToUi();
+        uiToVoices();
+        m_voiceTable->selectRow(m_voiceTable->rowCount() - 1);
+    });
+    connect(dup, &QPushButton::clicked, this, [this, freeName] {
+        const int r = m_voiceTable->currentRow();
+        if (r < 0 || r >= m_voices.size())
+            return;
+        VoiceProfile p = m_voices[r];
+        p.name = freeName(p.name);
+        m_voices.append(p);
+        voicesToUi();
+        uiToVoices();
+        m_voiceTable->selectRow(m_voiceTable->rowCount() - 1);
+    });
+    connect(del, &QPushButton::clicked, this, [this] {
+        const int r = m_voiceTable->currentRow();
+        if (r < 0 || r >= m_voices.size() ||
+            QMessageBox::question(this, QStringLiteral("ลบเสียง"), QStringLiteral("ลบเสียง \"%1\"?").arg(m_voices[r].name)) != QMessageBox::Yes)
+            return;
+        const QString file = m_voices.takeAt(r).file;
+        if (std::none_of(m_voices.begin(), m_voices.end(), [&file](const VoiceProfile &x) { return x.file == file; }))
+            QFile::remove(voices::dir() + u'/' + file); // Hermes' own copy; the original stays
+        voicesToUi();
+        uiToVoices();
+    });
+    connect(hear, &QPushButton::clicked, this, [this] {
+        const int r = std::max(0, m_voiceTable->currentRow());
+        if (r >= m_voices.size()) {
+            m_voiceStatus->setText(QStringLiteral("เพิ่มเสียงก่อน"));
+            return;
+        }
+        uiToSettings();
+        applySettings();
+        m_voice->test(m_voices[r], QStringLiteral("ยันประตูไว้! อย่าให้พวกมันเข้ามาได้"));
+    });
+    connect(m_voiceTable, &QTableWidget::itemChanged, this, [this] {
+        if (!m_loading)
+            uiToVoices();
+    });
+    connect(m_voiceAhead, &QPushButton::clicked, this, [this] {
+        if (m_voice->preparing()) {
+            m_voice->stopPreparing();
+            return;
+        }
+        uiToSettings();
+        applySettings();
+        uiToProfile();
+        m_voice->setProfile(m_profile);
+        QStringList names{m_profile.ctx.player};
+        for (const auto &c : m_profile.ctx.characters)
+            names << c.name;
+        QList<Voice::Said> all;
+        for (const auto &e : m_memory->entries()) {
+            const textkey::Said s = e.sp.isEmpty() ? textkey::splitSpeaker(e.src, names) : textkey::Said{e.sp, e.src};
+            all.append({e.sp.isEmpty() && !s.sp.isEmpty() ? textkey::dropName(e.th, s.text) : e.th, s.sp}); // "Mira: …" kept whole by older versions
+        }
+        m_voiceStatus->setText(all.isEmpty() ? QStringLiteral("คลังของเกมนี้ยังว่าง") : m_voices.isEmpty() ? QStringLiteral("เพิ่มเสียงก่อน") : QStringLiteral("มีเสียงครบแล้ว"));
+        m_voice->prepare(all);
+    });
+    connect(m_voice, &Voice::prepared, this, [this](int done, int total) {
+        m_voiceAhead->setText(total ? QStringLiteral("หยุดสร้างล่วงหน้า (%1 / %2)").arg(done).arg(total) : QStringLiteral("สร้างเสียงล่วงหน้าจากคลังของเกมนี้"));
+    });
+    connect(m_voice, &Voice::status, this, [this](const QString &s) {
+        m_voiceStatus->setText(s);
+        if (m_pipe->running())
+            m_status->setText(s);
+    });
+    connect(m_voice, &Voice::play, this, &MainWindow::playVoice);
+    auto *scroll = new QScrollArea;
+    scroll->setWidget(inner);
+    scroll->setWidgetResizable(true);
+    scroll->setFrameShape(QFrame::NoFrame);
+    return scroll;
+}
+
+void MainWindow::voicesToUi()
+{
+    const bool was = m_loading;
+    m_loading = true;
+    m_voiceTable->setRowCount(0);
+    for (const auto &p : m_voices) {
+        const int r = m_voiceTable->rowCount();
+        m_voiceTable->insertRow(r);
+        m_voiceTable->setItem(r, 0, new QTableWidgetItem(p.name));
+        m_voiceTable->setItem(r, 1, new QTableWidgetItem(p.gender));
+        m_voiceTable->setItem(r, 2, new QTableWidgetItem(p.style));
+    }
+    fillVoices(m_voiceNoName, m_voices, QStringLiteral("เสียงแรกในตาราง"), m_set.voiceNoName);
+    m_loading = was;
+}
+
+void MainWindow::uiToVoices()
+{
+    for (int r = 0; r < m_voiceTable->rowCount() && r < m_voices.size(); ++r) {
+        VoiceProfile &p = m_voices[r];
+        const QString name = cell(m_voiceTable, r, 0);
+        const bool taken = std::any_of(m_voices.begin(), m_voices.end(), [&](const VoiceProfile &x) { return &x != &p && x.name == name; });
+        if (name != p.name && !name.isEmpty() && name != QStringLiteral("-") && !taken) { // whoever has it keeps it under its new name
+            for (int c = 0; c < m_chars->rowCount(); ++c)
+                if (charVoice(m_chars, c) == p.name)
+                    setCharVoice(c, name);
+            if (m_set.voiceNoName == p.name)
+                m_set.voiceNoName = name;
+            p.name = name;
+        }
+        p.gender = cell(m_voiceTable, r, 1);
+        p.style = cell(m_voiceTable, r, 2);
+    }
+    voices::save(m_voices);
+    m_voice->setVoices(m_voices);
+    for (int c = 0; c < m_chars->rowCount(); ++c)
+        setCharVoice(c, charVoice(m_chars, c));
+    fillVoices(m_voiceNoName, m_voices, QStringLiteral("เสียงแรกในตาราง"), m_set.voiceNoName);
+    saveProfileSoon();
+}
+
+void MainWindow::playVoice(const QString &wav)
+{
+    if (!m_voicePlayer) {
+        m_voicePlayer = new QMediaPlayer(this);
+        m_voiceOut = new QAudioOutput(this);
+        m_voiceOut->setVolume(float(m_set.voiceVolume) / 100.f);
+        m_voicePlayer->setAudioOutput(m_voiceOut);
+        connect(m_voicePlayer, &QMediaPlayer::mediaStatusChanged, this, [this](QMediaPlayer::MediaStatus s) {
+            if (s == QMediaPlayer::EndOfMedia && !m_voiceNext.isEmpty())
+                QTimer::singleShot(0, this, [this] { playVoice(std::exchange(m_voiceNext, QString())); });
+        });
+        connect(m_voicePlayer, &QMediaPlayer::errorOccurred, this, [this](QMediaPlayer::Error, const QString &e) { m_voiceStatus->setText(QStringLiteral("เล่นเสียงไม่ได้: ") + e); });
+    }
+    if (wav.isEmpty())
+        return;
+    if (!m_set.voiceCut && m_voicePlayer->playbackState() == QMediaPlayer::PlayingState) {
+        m_voiceNext = wav; // only the newest waits
+        return;
+    }
+    m_voiceNext.clear();
+    m_voicePlayer->setSource({}); // the same file again starts over
+    m_voicePlayer->setSource(QUrl::fromLocalFile(wav));
+    m_voicePlayer->play();
+}
+
 // ------------------------------------------------------------------ look & reading
 
 static void paintButton(QPushButton *b, const QColor &c)
@@ -1224,6 +1531,7 @@ void MainWindow::switchProfile(const QString &slug)
     m_set.save();
     profileToUi();
     m_pipe->setProfile(m_profile);
+    m_voice->setProfile(m_profile);
     updateMemoryInfo();
     if (m_pipe->running() && !sourceIsDevice())
         m_overlay->setArea(chosenScreen(), m_profile.dialogue, m_profile.output);
@@ -1245,7 +1553,8 @@ void MainWindow::profileToUi()
         m_chars->insertRow(r);
         m_chars->setItem(r, 0, new QTableWidgetItem(c.name));
         m_chars->setItem(r, 1, new QTableWidgetItem(c.gender));
-        m_chars->setItem(r, 2, new QTableWidgetItem(c.notes));
+        setCharVoice(r, c.voice);
+        m_chars->setItem(r, 3, new QTableWidgetItem(c.notes));
     }
     m_gloss->setRowCount(0);
     for (const auto &g : m_profile.ctx.glossary) {
@@ -1270,8 +1579,6 @@ void MainWindow::profileToUi()
         m_overlay->setArea(chosenScreen(), m_profile.dialogue, m_profile.output);
 }
 
-static QString cell(QTableWidget *t, int r, int c) { return t->item(r, c) ? t->item(r, c)->text().trimmed() : QString(); }
-
 void MainWindow::uiToProfile()
 {
     m_profile.source = m_sources->currentData().toString();
@@ -1285,7 +1592,7 @@ void MainWindow::uiToProfile()
     m_profile.ctx.characters.clear();
     for (int r = 0; r < m_chars->rowCount(); ++r)
         if (!cell(m_chars, r, 0).isEmpty())
-            m_profile.ctx.characters.append({cell(m_chars, r, 0), cell(m_chars, r, 1), cell(m_chars, r, 2)});
+            m_profile.ctx.characters.append({cell(m_chars, r, 0), cell(m_chars, r, 1), cell(m_chars, r, 3), charVoice(m_chars, r)});
     m_profile.ctx.glossary.clear();
     for (int r = 0; r < m_gloss->rowCount(); ++r)
         if (!cell(m_gloss, r, 0).isEmpty())
@@ -1327,6 +1634,12 @@ void MainWindow::settingsToUi()
     m_ocrScale->setValue(m_set.ocrScale);
     m_history->setValue(m_set.historyLines);
     m_packsUrl->setText(m_set.packsUrl);
+    m_voiceOn->setChecked(m_set.voiceOn);
+    m_voiceCut->setChecked(m_set.voiceCut);
+    m_voicePython->setText(m_set.voicePython);
+    m_voiceUrl->setText(m_set.voiceUrl);
+    m_voiceVolume->setValue(m_set.voiceVolume);
+    voicesToUi();
     m_loading = false;
 }
 
@@ -1356,12 +1669,23 @@ void MainWindow::uiToSettings()
     m_set.ocrScale = m_ocrScale->value();
     m_set.historyLines = m_history->value();
     m_set.packsUrl = m_packsUrl->text().trimmed();
+    m_set.voiceOn = m_voiceOn->isChecked();
+    m_set.voiceCut = m_voiceCut->isChecked();
+    m_set.voicePython = m_voicePython->text().trimmed();
+    m_set.voiceUrl = m_voiceUrl->text().trimmed();
+    while (m_set.voiceUrl.endsWith(u'/'))
+        m_set.voiceUrl.chop(1);
+    m_set.voiceNoName = m_voiceNoName->currentData().toString();
+    m_set.voiceVolume = m_voiceVolume->value();
 }
 
 void MainWindow::applySettings()
 {
     m_set.save();
     m_pipe->setSettings(m_set);
+    m_voice->setSettings(m_set);
+    if (m_voiceOut)
+        m_voiceOut->setVolume(float(m_set.voiceVolume) / 100.f);
     m_overlay->setLook(SubtitleLook::from(m_set), m_set.place);
     m_overlay->setTopmostMode(m_set.topmost);
     m_overlay->setMaxRedraws(m_set.overlayFps);

@@ -18,7 +18,7 @@ QJsonObject Profile::toJson() const
 {
     QJsonArray chars, gloss;
     for (const auto &c : ctx.characters)
-        chars.append(QJsonObject{{"name", c.name}, {"gender", c.gender}, {"notes", c.notes}});
+        chars.append(QJsonObject{{"name", c.name}, {"gender", c.gender}, {"notes", c.notes}, {"voice", c.voice}});
     for (const auto &g : ctx.glossary)
         gloss.append(QJsonObject{{"en", g.first}, {"th", g.second}});
     return QJsonObject{{"name", name},
@@ -48,7 +48,7 @@ Profile Profile::fromJson(const QJsonObject &o)
     p.ctx.notes = o["notes"].toString();
     for (const auto &c : o["characters"].toArray()) {
         const QJsonObject co = c.toObject();
-        p.ctx.characters.append({co["name"].toString(), co["gender"].toString(), co["notes"].toString()});
+        p.ctx.characters.append({co["name"].toString(), co["gender"].toString(), co["notes"].toString(), co["voice"].toString()});
     }
     for (const auto &g : o["glossary"].toArray()) {
         const QJsonObject go = g.toObject();
@@ -123,6 +123,12 @@ void Settings::load()
     overlayFps = s.value("overlayFps", d.overlayFps).toInt();
     checkUpdates = s.value("checkUpdates", d.checkUpdates).toBool();
     skipVersion = s.value("skipVersion").toString();
+    voiceOn = s.value("voiceOn", d.voiceOn).toBool();
+    voicePython = s.value("voicePython").toString();
+    voiceUrl = s.value("voiceUrl", d.voiceUrl).toString();
+    voiceNoName = s.value("voiceNoName").toString();
+    voiceCut = s.value("voiceCut", d.voiceCut).toBool();
+    voiceVolume = s.value("voiceVolume", d.voiceVolume).toInt();
     igdbId = s.value("igdbId").toString();
     igdbSecret = s.value("igdbSecret").toString();
     // 0.1.2: reading sooner (the old defaults, if they were never changed, move to the new ones)
@@ -163,6 +169,12 @@ void Settings::save() const
     s.setValue("overlayFps", overlayFps);
     s.setValue("checkUpdates", checkUpdates);
     s.setValue("skipVersion", skipVersion);
+    s.setValue("voiceOn", voiceOn);
+    s.setValue("voicePython", voicePython);
+    s.setValue("voiceUrl", voiceUrl);
+    s.setValue("voiceNoName", voiceNoName);
+    s.setValue("voiceCut", voiceCut);
+    s.setValue("voiceVolume", voiceVolume);
     s.setValue("igdbId", igdbId);
     s.setValue("igdbSecret", igdbSecret);
     s.setValue("ver", 2);

@@ -49,6 +49,7 @@ public:
 
     int count() const { return m_entries.size(); }
     int unshared() const;
+    const QVector<Entry> &entries() const { return m_entries; }
 
     // packs: one JSON object per line, the first a header {"hermes":1,"game":…,"lang":"th"}
     QByteArray exportPack(bool onlyUnshared, const QString &player);

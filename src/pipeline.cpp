@@ -262,6 +262,7 @@ void Pipeline::onText(const QString &dialogue, qint64, double ocrMs, bool stable
         m_cur = {m_cur.id, r.key, r.en, r.sp, r.grams, true};
         m_waitKey.clear();
         emit showText(r.th, r.en, r.sp, true);
+        emit say(r.th, r.sp);
         return;
     }
     // from memory: at once, even on a first read (a known line is no misread)
@@ -366,6 +367,7 @@ void Pipeline::present(const QString &en, const QString &sp, const QString &th, 
         m_turns.remove(0, m_turns.size() - m_set.historyLines);
     remember(m_cur.key, m_cur.grams, en, sp, th);
     emit showText(th, en, sp, true);
+    emit say(th, sp);
     emitLine(l);
 }
 
@@ -444,8 +446,11 @@ void Pipeline::fastFinished(Line &l, const QString &t, const QString &err, const
         return;
     }
     const bool refining = m_set.refine.valid() && !refineOnly && m_refineJob;
-    if (id == m_cur.id && m_cur.active)
+    if (id == m_cur.id && m_cur.active) {
         emit showText(t, m_cur.en, m_cur.sp, !refining);
+        if (!refining)
+            emit say(t, m_cur.sp);
+    }
     if (refining) { // shown now; the better one replaces it (and is the one kept)
         l.th = t;
         l.by = by;
@@ -467,12 +472,17 @@ TranslateJob *Pipeline::startRefine(qint64 id, const TranslateRequest &req)
             return;
         if (!err.isEmpty() || t.isEmpty()) {
             emit status(refBy + QStringLiteral(": ") + (err.isEmpty() ? tr("gave nothing") : err));
-            if (!l->th.isEmpty())
+            if (!l->th.isEmpty()) { // the fast one's words stay
+                if (id == m_cur.id && m_cur.active)
+                    emit say(l->th, m_cur.sp);
                 commit(*l, l->th, l->by, QStringLiteral("translated"));
+            }
             return;
         }
-        if (id == m_cur.id && m_cur.active)
+        if (id == m_cur.id && m_cur.active) {
             emit showText(t, m_cur.en, m_cur.sp, true);
+            emit say(t, m_cur.sp);
+        }
         commit(*l, t, refBy, QStringLiteral("refined"));
     });
     return ref;
