@@ -1,6 +1,6 @@
 #pragma once
 // Picking areas on a screen: the screen frozen, drag a box around where the original text shows
-// (then, optionally, where the speaker's name shows).
+// (then, optionally, where the translation goes).
 
 #include <QImage>
 #include <QRect>
@@ -12,9 +12,9 @@ class AreaPicker : public QWidget {
     Q_OBJECT
 public:
     // current: the areas now (the screen's pixels), drawn to start from
-    AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &speaker, const QRect &output, int firstStep = 0);
+    AreaPicker(QScreen *screen, const QRect &dialogue, const QRect &output, int firstStep = 0);
 signals:
-    void picked(const QRect &dialogue, const QRect &speaker, const QRect &output); // the screen's pixels; speaker/output may be empty
+    void picked(const QRect &dialogue, const QRect &output); // the screen's pixels; output may be empty
     void cancelled();
 
 protected:
@@ -30,8 +30,8 @@ private:
     QRect &cur();
     QScreen *m_screen;
     QImage m_shot;
-    QRect m_dialogue, m_speaker, m_output; // logical, in this window
-    int m_step = 0;                        // 0: dialogue, 1: speaker, 2: where the translation goes
+    QRect m_dialogue, m_output; // logical, in this window
+    int m_step = 0;             // 0: dialogue, 1: where the translation goes
     QPoint m_from;
     bool m_drag = false;
 };

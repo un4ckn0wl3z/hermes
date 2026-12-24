@@ -24,7 +24,6 @@ QJsonObject Profile::toJson() const
     return QJsonObject{{"name", name},
                        {"source", source},
                        {"dialogue", rectJson(dialogue)},
-                       {"speaker", rectJson(speaker)},
                        {"output", rectJson(output)},
                        {"exes", QJsonArray::fromStringList(exes)},
                        {"player", ctx.player},
@@ -40,7 +39,6 @@ Profile Profile::fromJson(const QJsonObject &o)
     p.name = o["name"].toString(p.name);
     p.source = o["source"].toString();
     p.dialogue = rectFrom(o["dialogue"].toObject());
-    p.speaker = rectFrom(o["speaker"].toObject());
     p.output = rectFrom(o["output"].toObject());
     for (const auto &e : o["exes"].toArray())
         p.exes << e.toString();

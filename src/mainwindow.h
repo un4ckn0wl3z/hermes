@@ -70,7 +70,7 @@ private:
     QScreen *chosenScreen() const;
     void pickAreas(int firstStep);
     void ensureDevice();
-    void picked(const QRect &d, const QRect &s, const QRect &o);
+    void picked(const QRect &d, const QRect &o);
     void startStop();
     void updateMemoryInfo();
     void addHistoryRow(const Line &l);

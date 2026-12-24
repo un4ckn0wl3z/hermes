@@ -69,7 +69,7 @@ python scripts/hermes_pack.py translate lines.jsonl --game "Game" --context prof
 - Stop it any time (Ctrl+C); the same command carries on (progress is kept in `th.jsonl.work`).
 - If the pack exists, lines it already has aren't asked again (`--redo` to ask anyway); in the merge, the pack's own lines win.
 - A translation is refused and asked once more if it has no Thai, loses `{player}` or changes a number; after that the line is left out and printed.
-- The pack doesn't store speakers (`sp`), so every line matches whether or not the player picked a speaker box in Hermes. Lines said by several characters of different genders are asked for in a form that fits anyone.
+- The pack doesn't store speakers (`sp`), so every line matches whether or not Hermes could read who speaks. Lines said by several characters of different genders are asked for in a form that fits anyone.
 
 ## 5. Check before sharing
 

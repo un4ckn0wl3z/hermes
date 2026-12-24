@@ -11,6 +11,16 @@ namespace textkey {
 // What's shown and translated: the lines joined, spaces and quotes tidied.
 QString clean(const QString &ocr);
 
+// "Mira: Hold the gate!" → who says it and what's said. The name is only taken when it looks like one
+// ("In Spanish: …", "Objective: …", "10:30" aren't) or is among the known ones (the game's characters); those
+// are also found alone on the first line, with no colon. Two people in one read: left whole, no speaker.
+struct Said {
+    QString sp, text; // sp empty: nobody named; text is clean()
+};
+Said splitSpeaker(const QString &ocr, const QStringList &known = {});
+// A translation kept with the name in front ("มิร่า: ยันไว้!"), for the line without it ("ยันไว้!")
+QString dropName(const QString &th, const QString &textWithoutName);
+
 struct Key {
     QString exact;      // for matching: lower case, no spaces or punctuation (but '?'), OCR look-alikes merged
     QString tmpl;       // the same with numbers as '#' and the player's name as '@' (empty: nothing variable)

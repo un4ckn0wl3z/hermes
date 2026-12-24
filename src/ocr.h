@@ -1,5 +1,5 @@
 #pragma once
-// Reading the text in the areas. Windows: Windows' own OCR (Windows.Media.Ocr, English), on a
+// Reading the text in the area. Windows: Windows' own OCR (Windows.Media.Ocr, English), on a
 // thread of its own; only the newest pictures are read (older ones waiting are dropped).
 
 #include <QImage>
@@ -15,10 +15,10 @@ public:
     explicit Ocr(QObject *parent = nullptr);
     ~Ocr() override;
     // asks for a read; a request still waiting is replaced
-    void request(const QImage &dialogue, const QImage &speaker, double scale, qint64 seq);
+    void request(const QImage &dialogue, double scale, qint64 seq);
     bool busy() const;
 signals:
-    void done(const QString &dialogue, const QString &speaker, qint64 seq, double ms);
+    void done(const QString &dialogue, qint64 seq, double ms);
     void failed(const QString &why);
 
 private:
@@ -27,7 +27,7 @@ private:
     QObject *m_worker = nullptr; // lives on m_thread: what runs there is queued to it
     mutable QMutex m_mutex;
     struct Job {
-        QImage d, s;
+        QImage d;
         double scale = 1;
         qint64 seq = 0;
         bool set = false;

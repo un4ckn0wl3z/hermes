@@ -250,6 +250,73 @@ private slots:
         QVERIFY(compareVersions(QStringLiteral("v0.3.0"), QString()) > 0);
     }
 
+    void speakerOnTheLine()
+    {
+        auto is = [](const char *ocr, const char *sp, const char *text, const QStringList &known = {}) {
+            const auto s = textkey::splitSpeaker(QString::fromUtf8(ocr), known);
+            const bool ok = s.sp == QString::fromUtf8(sp) && s.text == QString::fromUtf8(text);
+            if (!ok)
+                qWarning() << ocr << "->" << s.sp << s.text;
+            return ok;
+        };
+        QVERIFY(is("Mira: Hold the gate!", "Mira", "Hold the gate!"));
+        QVERIFY(is("MIRA : Hold the\ngate!", "MIRA", "Hold the gate!"));
+        QVERIFY(is("Mira:Hold on: wait", "Mira", "Hold on: wait"));
+        QVERIFY(is("Captain of the Guard: Halt!", "Captain of the Guard", "Halt!"));
+        QVERIFY(is("Guard 2 (whispering): Over there.", "Guard 2", "Over there."));
+        QVERIFY(is("[Dr. O'Neil]: Yes.", "Dr. O'Neil", "Yes."));
+        // not names
+        for (const char *t : {"In Spanish: Let's go!", "Objective: Find Mira", "We meet at 10:30 sharp", "Here's the thing: run.", "20 WEAR STYLE (11:",
+                              "Look: a bird", "See https://a.b", "Mira:", "Follow me."})
+            QVERIFY(is(t, "", t));
+        // two people in one read: left whole
+        QVERIFY(is("Mira: Hi.\nJoel: Hey.", "", "Mira: Hi. Joel: Hey."));
+        // a known name: any form, and alone on the first line
+        const QStringList known{QString(), QStringLiteral("the old one"), QStringLiteral("Mira")};
+        QVERIFY(is("the old one: Go.", "the old one", "Go.", known));
+        QVERIFY(is("MIRA\nHold the gate!", "MIRA", "Hold the gate!", known));
+        QVERIFY(is("MIRA\nHold the gate!", "", "MIRA Hold the gate!"));
+        QCOMPARE(textkey::dropName(QStringLiteral("มิร่า: ยันไว้!"), QStringLiteral("Hold it!")), QStringLiteral("ยันไว้!"));
+        QCOMPARE(textkey::dropName(QStringLiteral("ตอนนี้ 10:30"), QStringLiteral("It's 10:30")), QStringLiteral("ตอนนี้ 10:30"));
+    }
+
+    // lines kept before the name was taken off them still come from memory, without the name twice
+    void namedLinesFromMemory()
+    {
+        QTemporaryDir dir;
+        FakeAi ai;
+        QNetworkAccessManager net;
+        Memory m;
+        QVERIFY(m.open(dir.filePath("m.db")));
+        Pipeline p(&m, &net);
+        Settings s;
+        s.fast.kind = "ollama";
+        s.fast.url = QStringLiteral("http://127.0.0.1:%1").arg(ai.port());
+        s.fast.model = "m";
+        p.setSettings(s);
+        Profile pr;
+        pr.name = QStringLiteral("Named Game");
+        p.setProfile(pr);
+        m.add(QStringLiteral("Mira: Hold the gate!"), {}, QStringLiteral("มิร่า: ยันประตูไว้!"), QStringLiteral("ai"), false, {});
+        m.add(QStringLiteral("Yes."), QStringLiteral("Mira"), QStringLiteral("ค่ะ"), QStringLiteral("ai"), false, {});
+        m.add(QStringLiteral("Yes."), QStringLiteral("Joel"), QStringLiteral("ครับ"), QStringLiteral("ai"), false, {});
+        QSignalSpy shown(&p, &Pipeline::showText);
+        p.onText(QStringLiteral("Mira: Hold the gate!"), 1, 10, true);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ยันประตูไว้!"));
+        QCOMPARE(shown.last().at(2).toString(), QStringLiteral("Mira"));
+        // a person's words on the old line win over a machine's on the new one
+        m.add(QStringLiteral("Mira: Get down!"), {}, QStringLiteral("หมอบ!"), QStringLiteral("person"), true, {});
+        m.add(QStringLiteral("Get down!"), {}, QStringLiteral("ลงมา!"), QStringLiteral("ai"), false, {});
+        p.onText(QStringLiteral("Mira: Get down!"), 2, 10, true);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("หมอบ!"));
+        // the same words by someone else are another line
+        p.onText(QStringLiteral("Mira: Yes."), 3, 10, true);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ค่ะ"));
+        p.onText(QStringLiteral("Joel: Yes."), 4, 10, true);
+        QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ครับ"));
+        QCOMPARE(shown.last().at(2).toString(), QStringLiteral("Joel"));
+    }
+
     void tidyAnswers()
     {
         QCOMPARE(Translators::tidy(QStringLiteral("<think>hmm</think>\nThai: [Mira] ไปเลย")), QStringLiteral("ไปเลย"));
@@ -278,21 +345,21 @@ private slots:
         QSignalSpy shown(&p, &Pipeline::showText), lines(&p, &Pipeline::lineChanged);
         // from memory: at once, nothing asked
         const int asked = ai.bodies.size();
-        p.onText(QStringLiteral("Follow me."), {}, 1, 20, true);
+        p.onText(QStringLiteral("Follow me."), 1, 20, true);
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ตามมา"));
         QCOMPARE(shown.last().at(3).toBool(), true);
         QCOMPARE(ai.bodies.size(), asked);
         // the same line read again: nothing new
         const int n = shown.size();
-        p.onText(QStringLiteral("Follow me"), {}, 2, 20, true);
+        p.onText(QStringLiteral("Follow me"), 2, 20, true);
         QCOMPARE(shown.size(), n);
         // a new line: translated, streamed, then kept
-        p.onText(QStringLiteral("Watch your back."), QStringLiteral("Mira:"), 3, 20, true);
+        p.onText(QStringLiteral("Mira: Watch your\nback."), 3, 20, true);
         QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("Watch your back."), QStringLiteral("Mira"), {}).has_value(), 5000);
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ระวังข้างหลัง"));
         QCOMPARE(shown.last().at(2).toString(), QStringLiteral("Mira"));
         // and the earlier line goes with the next one as context
-        p.onText(QStringLiteral("Something new here."), {}, 4, 20, true);
+        p.onText(QStringLiteral("Something new here."), 4, 20, true);
         QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("Something new here."), {}, {}).has_value(), 5000);
         const QJsonArray msgs = ai.bodies.last()["messages"].toArray();
         QVERIFY(msgs.size() >= 5);
@@ -322,10 +389,10 @@ private slots:
                 n += b["messages"].toArray().last().toObject()["content"].toString().contains(QStringLiteral("Hold on"));
             return n;
         };
-        p.onText(QStringLiteral("Hold on a second."), {}, 1, 10, true); // still picture, but not eager: waits
+        p.onText(QStringLiteral("Hold on a second."), 1, 10, true); // still picture, but not eager: waits
         QTest::qWait(100);
         QCOMPARE(asked(), 0);
-        p.onText(QStringLiteral("Hold on a second."), {}, 2, 10, true); // the same again: go
+        p.onText(QStringLiteral("Hold on a second."), 2, 10, true); // the same again: go
         QTRY_COMPARE_WITH_TIMEOUT(asked(), 1, 3000);
     }
 
@@ -349,14 +416,14 @@ private slots:
         p.setProfile(pr);
         QSignalSpy shown(&p, &Pipeline::showText), lines(&p, &Pipeline::lineChanged);
         const QString full = QStringLiteral("Be cool, don't you know."), part = QStringLiteral("Be now.");
-        p.onText(full, {}, 1, 10, false); // moving picture: waits for a second read
-        p.onText(full, {}, 2, 10, false); // agreed: translated
+        p.onText(full, 1, 10, false); // moving picture: waits for a second read
+        p.onText(full, 2, 10, false); // agreed: translated
         QTRY_VERIFY_WITH_TIMEOUT(m.find(full, {}, {}).has_value(), 5000);
         QTest::qWait(50);
         const int asked = ai.bodies.size(), rows = lines.size();
         for (int i = 0; i < 6; ++i) { // flipping: a part read once at a time never takes over
-            p.onText(part, {}, 10 + 2 * i, 10, false);
-            p.onText(full, {}, 11 + 2 * i, 10, false);
+            p.onText(part, 10 + 2 * i, 10, false);
+            p.onText(full, 11 + 2 * i, 10, false);
         }
         QTest::qWait(100);
         Q_UNUSED(asked); // misreads may be guessed at (Ollama), but nothing of them is shown or kept
@@ -367,11 +434,11 @@ private slots:
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ใจเย็นๆ สิ"));
         // the line coming back after another one: shown at once, not translated again
         ai.answer = QStringLiteral("อะไรนะ");
-        p.onText(QStringLiteral("What did you say?"), {}, 40, 10, true);
+        p.onText(QStringLiteral("What did you say?"), 40, 10, true);
         QTRY_VERIFY_WITH_TIMEOUT(m.find(QStringLiteral("What did you say?"), {}, {}).has_value(), 5000);
         QTest::qWait(50);
         const int asked2 = ai.bodies.size();
-        p.onText(full, {}, 41, 10, true);
+        p.onText(full, 41, 10, true);
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ใจเย็นๆ สิ"));
         QCOMPARE(ai.bodies.size(), asked2);
     }
@@ -395,10 +462,10 @@ private slots:
         pr.name = QStringLiteral("Ahead Game");
         p.setProfile(pr);
         QSignalSpy shown(&p, &Pipeline::showText);
-        p.onText(QStringLiteral("This way, quickly."), {}, 1, 10, false);
+        p.onText(QStringLiteral("This way, quickly."), 1, 10, false);
         QTest::qWait(300); // the answer comes while waiting for the second read
         QCOMPARE(shown.size(), 0);
-        p.onText(QStringLiteral("This way, quickly."), {}, 2, 10, false);
+        p.onText(QStringLiteral("This way, quickly."), 2, 10, false);
         QVERIFY(!shown.isEmpty()); // shown at the second read, nothing more to wait for
         QCOMPARE(shown.last().at(0).toString(), QStringLiteral("ไปทางนี้"));
         QVERIFY(m.find(QStringLiteral("This way, quickly."), {}, {}).has_value());

@@ -14,7 +14,6 @@ struct Profile {
     QString name = QStringLiteral("New game");
     QString source;       // "screen:<QScreen name>" or "device:<camera id>"
     QRect dialogue;       // where the original subtitle/dialogue is, in the source's pixels
-    QRect speaker;        // where the speaker's name is (empty: none)
     QRect output;         // where the translation goes (place "custom"; empty: by the original)
     QStringList exes;     // PC games: their .exe names, to pick this profile when they're in front
     GameContext ctx;      // name, summary, player, characters, glossary, notes

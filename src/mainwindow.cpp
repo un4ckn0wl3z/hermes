@@ -300,7 +300,7 @@ QWidget *MainWindow::buildPlay()
         }
     });
     connect(m_pick, &QPushButton::clicked, this, [this] { pickAreas(0); });
-    connect(pickOut, &QPushButton::clicked, this, [this] { pickAreas(2); });
+    connect(pickOut, &QPushButton::clicked, this, [this] { pickAreas(1); });
     connect(m_start, &QPushButton::clicked, this, &MainWindow::startStop);
     connect(m_overlayOn, &QCheckBox::toggled, this, [this](bool on) { m_overlay->setEnabledByUser(on); });
     return w;
@@ -345,12 +345,10 @@ void MainWindow::ensureDevice()
     connect(m_device, &DeviceWindow::picked, this, &MainWindow::picked);
 }
 
-void MainWindow::picked(const QRect &d, const QRect &s, const QRect &o)
+void MainWindow::picked(const QRect &d, const QRect &o)
 {
-    if (!d.isEmpty()) {
+    if (!d.isEmpty())
         m_profile.dialogue = d;
-        m_profile.speaker = s;
-    }
     m_profile.output = o;
     // a box for the translation chosen: it goes there
     if (!o.isEmpty() && m_set.place != QStringLiteral("custom")) {
@@ -391,9 +389,9 @@ void MainWindow::pickAreas(int firstStep)
     hide();
     m_overlay->hide();
     QTimer::singleShot(250, this, [this, s, wasVisible, firstStep] { // this window out of the picture first
-        auto *p = new AreaPicker(s, m_profile.dialogue, m_profile.speaker, m_profile.output, firstStep);
-        connect(p, &AreaPicker::picked, this, [this, wasVisible](const QRect &d, const QRect &sp, const QRect &o) {
-            picked(d, sp, o);
+        auto *p = new AreaPicker(s, m_profile.dialogue, m_profile.output, firstStep);
+        connect(p, &AreaPicker::picked, this, [this, wasVisible](const QRect &d, const QRect &o) {
+            picked(d, o);
             if (wasVisible)
                 show();
         });
@@ -562,7 +560,7 @@ QWidget *MainWindow::buildGame()
     f->addRow(QStringLiteral("หมายเหตุ"), m_notes);
     v->addLayout(f);
 
-    auto *cg = new QGroupBox(QStringLiteral("ตัวละคร (ชื่อตรงกับที่ขึ้นในกรอบชื่อคนพูด, เพศช่วยเลือก ครับ/ค่ะ)"));
+    auto *cg = new QGroupBox(QStringLiteral("ตัวละคร (ชื่อตรงกับที่ขึ้นหน้าซับ, เพศช่วยเลือก ครับ/ค่ะ)"));
     auto *cv = new QVBoxLayout(cg);
     m_chars = table({QStringLiteral("ชื่อ"), QStringLiteral("เพศ (m/f)"), QStringLiteral("หมายเหตุ เช่น นิสัย, ความสัมพันธ์, ชื่อไทย")});
     cv->addWidget(m_chars);
@@ -1257,16 +1255,15 @@ void MainWindow::profileToUi()
         m_gloss->setItem(r, 1, new QTableWidgetItem(g.second));
     }
     m_areasInfo->setText(m_profile.dialogue.isEmpty() ? QStringLiteral("ยังไม่ได้เลือกพื้นที่ซับ — กด \"เลือกพื้นที่ซับ\"")
-                                                      : QStringLiteral("พื้นที่ซับ: %1%2%3")
+                                                      : QStringLiteral("พื้นที่ซับ: %1%2")
                                                             .arg(rectText(m_profile.dialogue))
-                                                            .arg(m_profile.speaker.isEmpty() ? QString() : QStringLiteral(" · ชื่อคนพูด: ") + rectText(m_profile.speaker))
                                                             .arg(m_profile.output.isEmpty() ? QStringLiteral(" · คำแปล: วางอัตโนมัติ")
                                                                                             : QStringLiteral(" · คำแปล: ") + rectText(m_profile.output)));
     m_loading = false;
     if (m_pipe->running())
         m_pipe->setProfile(m_profile);
     if (m_device) {
-        m_device->setAreas({m_profile.dialogue, m_profile.speaker});
+        m_device->setAreas({m_profile.dialogue});
         m_device->setOutput(m_profile.output);
     }
     if (m_pipe->running() && !sourceIsDevice())

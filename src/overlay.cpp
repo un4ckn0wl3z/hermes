@@ -44,25 +44,39 @@ struct Block {
     QString text;
     QFont font;
     QColor color;
+    qsizetype head = 0; // the first letters (the speaker's name) in a font and colour of their own
+    QFont headFont;
+    QColor headColor;
 };
 
 QList<Block> blocks(const SubtitleLook &look, const QString &th, const QString &en, const QString &sp, bool final)
 {
     QList<Block> b;
-    if (!sp.isEmpty())
-        b.append({sp, fontOf(look, 0.72, true), QColor(0xF2, 0xC1, 0x4E)});
     QColor c = look.color;
     if (!final)
         c.setAlphaF(0.85);
-    b.append({th.isEmpty() ? QStringLiteral("…") : th, fontOf(look, 1.0, false), c});
+    // the name on the same line as what's said: "Mira: ยันประตูไว้!"
+    const QString name = sp.isEmpty() ? QString() : sp + QStringLiteral(": ");
+    b.append({name + (th.isEmpty() ? QStringLiteral("…") : th), fontOf(look, 1.0, false), c, name.size(), fontOf(look, 1.0, true),
+              QColor(0xF2, 0xC1, 0x4E)});
     if (look.showEnglish && !en.isEmpty())
         b.append({en, fontOf(look, 0.6, false), QColor(220, 220, 220)});
     return b;
 }
 
 // the lines of one block at this width
-QList<QTextLine> layoutBlock(QTextLayout &tl, int width)
+QList<QTextLine> layoutBlock(QTextLayout &tl, const Block &b, int width)
 {
+    QTextOption o(Qt::AlignHCenter);
+    o.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
+    tl.setTextOption(o);
+    if (b.head > 0) {
+        QTextLayout::FormatRange f;
+        f.start = 0;
+        f.length = int(b.head);
+        f.format.setFont(b.headFont);
+        tl.setFormats({f});
+    }
     QList<QTextLine> lines;
     tl.beginLayout();
     qreal y = 0;
@@ -89,10 +103,7 @@ int SubtitlePainter::height(const SubtitleLook &look, int width, const QString &
     const auto bs = blocks(look, th, en, sp, true);
     for (int i = 0; i < bs.size(); ++i) {
         QTextLayout tl(bs[i].text, bs[i].font);
-        QTextOption o(Qt::AlignHCenter);
-        o.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-        tl.setTextOption(o);
-        for (const QTextLine &l : layoutBlock(tl, width - kPad * 2))
+        for (const QTextLine &l : layoutBlock(tl, bs[i], width - kPad * 2))
             h += int(l.height());
         if (i)
             h += kGap;
@@ -111,17 +122,24 @@ void SubtitlePainter::paint(QPainter &p, const QRect &r, const SubtitleLook &loo
         if (i)
             y += kGap;
         QTextLayout tl(bs[i].text, bs[i].font);
-        QTextOption o(Qt::AlignHCenter);
-        o.setWrapMode(QTextOption::WrapAtWordBoundaryOrAnywhere);
-        tl.setTextOption(o);
-        QPainterPath path;
-        for (const QTextLine &l : layoutBlock(tl, r.width() - kPad * 2)) {
-            const QString part = bs[i].text.mid(l.textStart(), l.textLength()).trimmed();
-            const qreal w = QFontMetricsF(bs[i].font).horizontalAdvance(part);
+        QPainterPath path, headPath;
+        for (const QTextLine &l : layoutBlock(tl, bs[i], r.width() - kPad * 2)) {
+            const qsizetype inHead = std::clamp<qsizetype>(bs[i].head - l.textStart(), 0, l.textLength());
+            QString head = bs[i].text.mid(l.textStart(), inHead);
+            QString part = bs[i].text.mid(l.textStart() + inHead, l.textLength() - inHead).trimmed();
+            if (part.isEmpty())
+                head = head.trimmed(); // else its last space stays, between the name and the words
+            const qreal hw = head.isEmpty() ? 0 : QFontMetricsF(bs[i].headFont).horizontalAdvance(head);
+            const qreal w = hw + QFontMetricsF(bs[i].font).horizontalAdvance(part);
             widest = std::max(widest, w);
-            path.addText(QPointF((r.width() - w) / 2, y + l.ascent()), bs[i].font, part);
+            const QPointF at((r.width() - w) / 2, y + l.ascent());
+            if (!head.isEmpty())
+                headPath.addText(at, bs[i].headFont, head);
+            path.addText(at + QPointF(hw, 0), bs[i].font, part);
             y += l.height();
         }
+        if (!headPath.isEmpty())
+            paths.append({headPath, bs[i].headColor});
         paths.append({path, bs[i].color});
     }
     const qreal totalH = y;

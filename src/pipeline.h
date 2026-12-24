@@ -49,8 +49,8 @@ public:
     bool running() const { return m_source != nullptr; }
 
     // the parts, also for tests
-    void onGrab(const QImage &dialogue, const QImage &speaker, qint64 ms);
-    void onText(const QString &dialogue, const QString &speaker, qint64 seq, double ocrMs, bool stable);
+    void onGrab(const QImage &dialogue, qint64 ms);
+    void onText(const QString &dialogue, qint64 seq, double ocrMs, bool stable);
 
     void retranslate();                                   // the line on screen again, with the better translator
     void edit(qint64 lineId, const QString &th);          // a person's translation: kept as the best one
@@ -80,6 +80,8 @@ private:
     bool adoptSpec(const QString &key, const QSet<quint32> &grams);
     void dropSpec();
     void commit(Line &l, const QString &th, const QString &by, const QString &kind);
+    // the line from memory; also one kept before the name was taken off it ("Mira: Hold the gate!")
+    std::optional<Memory::Hit> recall(const QString &en, const QString &sp, const QString &whole);
     TranslateRequest request(const QString &en, const QString &sp) const;
     Line *line(qint64 id);
     void emitLine(const Line &l);
@@ -96,7 +98,7 @@ private:
 
     // watching the areas
     QVector<uchar> m_sig;
-    QImage m_d, m_s;
+    QImage m_d;
     bool m_dirty = false;
     qint64 m_lastChange = 0, m_lastAsk = 0, m_seq = 0;
     QHash<qint64, bool> m_seqStable;
